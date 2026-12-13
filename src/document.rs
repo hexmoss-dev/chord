@@ -1,728 +1,479 @@
-//! One document: its text, the file it came from or goes to, and its search.
+//! Document state: text buffer, file path, encoding, syntax highlighter,
+//! external disk-change tracking, and per-tab find/replace state.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
-    path::Path,
+    fs, io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::SystemTime,
 };
 
-use adw::prelude::*;
-use adw::subclass::prelude::*;
-use gettextrs::{gettext, ngettext};
-use sourceview5::prelude::*;
+use meridian_toolkit::{CodeEditorHandle, CodeMatch, CodePos, LineEnding};
+use thiserror::Error;
 
-use crate::{application, fill, view::ChordView};
+use crate::{
+    config::Config,
+    search::{self, SearchParams},
+    syntax::{SyntectHighlighter, is_makefile_path},
+    tr,
+};
 
-/// When a file was last changed, as GIO gives it: seconds, and microseconds within them.
-type Stamp = (u64, u32);
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
-const STAMP_ATTRIBUTES: &str = "time::modified,time::modified-usec";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocumentId(pub u64);
 
-mod imp {
-    use super::*;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileEncoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+}
 
-    #[derive(Default, gtk::CompositeTemplate, glib::Properties)]
-    #[template(resource = "/io/github/sachesi/chord/ui/document.ui")]
-    #[properties(wrapper_type = super::Document)]
-    pub struct Document {
-        #[template_child]
-        pub banner: TemplateChild<adw::Banner>,
-        #[template_child]
-        pub search_bar: TemplateChild<gtk::SearchBar>,
-        #[template_child]
-        pub search_entry: TemplateChild<gtk::SearchEntry>,
-        #[template_child]
-        pub occurrences: TemplateChild<gtk::Label>,
-        #[template_child]
-        pub replace_toggle: TemplateChild<gtk::ToggleButton>,
-        #[template_child]
-        pub case_sensitive: TemplateChild<gtk::CheckButton>,
-        #[template_child]
-        pub whole_words: TemplateChild<gtk::CheckButton>,
-        #[template_child]
-        pub regex: TemplateChild<gtk::CheckButton>,
-        #[template_child]
-        pub replace_entry: TemplateChild<gtk::Entry>,
-        #[template_child]
-        pub view: TemplateChild<ChordView>,
-        /// The name, marked while there are changes not saved.
-        #[property(get)]
-        pub title: RefCell<String>,
-        /// The folder the file is in, shortened, for the window's subtitle.
-        #[property(get)]
-        pub folder: RefCell<String>,
-        /// The whole location, for the tab's tooltip.
-        #[property(get)]
-        pub location_label: RefCell<String>,
-        /// Loading or saving; the text cannot be edited meanwhile.
-        #[property(get)]
-        pub busy: Cell<bool>,
-        pub file: sourceview5::File,
-        pub search: OnceCell<sourceview5::SearchContext>,
-        /// Follows insert-spaces on the shared settings, which outlive the document.
-        pub indentation_changed: RefCell<Option<glib::SignalHandlerId>>,
-        /// When the file last changed on disk, as of its last load or save here.
-        pub on_disk: Cell<Option<Stamp>>,
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for Document {
-        const NAME: &'static str = "ChordDocument";
-        type Type = super::Document;
-        type ParentType = adw::Bin;
-
-        fn class_init(klass: &mut Self::Class) {
-            ChordView::ensure_type();
-            klass.bind_template();
-            klass.bind_template_callbacks();
-        }
-
-        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
-            obj.init_template();
-        }
-    }
-
-    #[glib::derived_properties]
-    impl ObjectImpl for Document {
-        fn constructed(&self) {
-            self.parent_constructed();
-            self.obj().setup();
-        }
-
-        fn dispose(&self) {
-            if let Some(handler) = self.indentation_changed.take() {
-                application::settings().disconnect(handler);
-            }
-            self.dispose_template();
-        }
-    }
-
-    impl WidgetImpl for Document {
-        fn grab_focus(&self) -> bool {
-            self.view.grab_focus()
-        }
-    }
-
-    impl BinImpl for Document {}
-
-    #[gtk::template_callbacks]
-    impl Document {
-        #[template_callback]
-        fn on_reload(&self) {
-            self.obj().reload();
-        }
-
-        #[template_callback]
-        fn find_next(&self) {
-            self.obj().find_next();
-        }
-
-        #[template_callback]
-        fn find_previous(&self) {
-            self.obj().find_previous();
-        }
-
-        #[template_callback]
-        fn close_search(&self) {
-            self.search_bar.set_search_mode(false);
-        }
-
-        #[template_callback]
-        fn replace_one(&self) {
-            self.obj().replace_one();
-        }
-
-        #[template_callback]
-        fn replace_all(&self) {
-            self.obj().replace_all();
+impl FileEncoding {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
         }
     }
 }
 
-glib::wrapper! {
-    pub struct Document(ObjectSubclass<imp::Document>)
-        @extends adw::Bin, gtk::Widget,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskStamp {
+    pub modified: SystemTime,
+    pub len: u64,
 }
 
-impl Default for Document {
-    fn default() -> Self {
-        glib::Object::new()
+impl DiskStamp {
+    pub fn read(path: &Path) -> io::Result<Option<Self>> {
+        match fs::metadata(path) {
+            Ok(meta) => Ok(Some(Self {
+                modified: meta.modified()?,
+                len: meta.len(),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskNotice {
+    ExternallyModified,
+    ExternallyModifiedUnsaved,
+    DeletedOnDisk,
+    LossyUtf8,
+}
+
+impl DiskNotice {
+    pub fn offers_reload(self) -> bool {
+        matches!(
+            self,
+            Self::ExternallyModified | Self::ExternallyModifiedUnsaved
+        )
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum DocumentError {
+    #[error("cannot read {}: {source}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("cannot write {}: {source}", path.display())]
+    Write { path: PathBuf, source: io::Error },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveOutcome {
+    Saved,
+    NeedsOverwriteConfirm,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DocumentSearch {
+    pub open: bool,
+    pub replace_open: bool,
+    pub params: SearchParams,
+    pub replacement: String,
+    pub matches: Vec<CodeMatch>,
+    pub active_match: Option<usize>,
+    pub regex_error: Option<String>,
+    pub buffer_version: u64,
+}
+
+pub struct Document {
+    pub id: DocumentId,
+    pub path: Option<PathBuf>,
+    pub handle: CodeEditorHandle,
+    pub highlighter: Rc<SyntectHighlighter>,
+    pub encoding: FileEncoding,
+    pub disk_stamp: Option<DiskStamp>,
+    pub notice: Option<DiskNotice>,
+    pub search: DocumentSearch,
 }
 
 impl Document {
-    pub fn buffer(&self) -> sourceview5::Buffer {
-        self.imp()
-            .view
-            .buffer()
-            .downcast()
-            .expect("a source view has a source buffer")
+    pub fn new_empty(id: DocumentId, config: &Config) -> Self {
+        let handle = CodeEditorHandle::new();
+        let highlighter = Rc::new(SyntectHighlighter::for_document(None, None));
+        let doc = Self {
+            id,
+            path: None,
+            handle,
+            highlighter,
+            encoding: FileEncoding::Utf8,
+            disk_stamp: None,
+            notice: None,
+            search: DocumentSearch::default(),
+        };
+        doc.apply_editor_settings(config);
+        doc
     }
 
-    pub fn location(&self) -> Option<gio::File> {
-        self.imp().file.location()
-    }
-
-    pub fn is_modified(&self) -> bool {
-        self.buffer().is_modified()
-    }
-
-    /// Nothing typed and nothing opened: a file can be opened into it instead of a new tab.
-    pub fn is_blank(&self) -> bool {
-        self.location().is_none() && !self.busy() && self.buffer().char_count() == 0
-    }
-
-    /// The file's name, or what a document not saved yet is called.
-    pub fn name(&self) -> String {
-        self.location()
-            .and_then(|location| location.basename())
-            .map_or_else(
-                || gettext("Untitled Document"),
-                |name| name.to_string_lossy().into_owned(),
-            )
-    }
-
-    /// The line the cursor is on, counted from 1.
-    pub fn line(&self) -> u32 {
-        let buffer = self.buffer();
-        let line = buffer.iter_at_mark(&buffer.get_insert()).line();
-        u32::try_from(line).unwrap_or(0) + 1
-    }
-
-    fn setup(&self) {
-        let buffer = self.buffer();
-        adw::StyleManager::default()
-            .bind_property("dark", &buffer, "style-scheme")
-            .transform_to(|_, dark: bool| {
-                sourceview5::StyleSchemeManager::default().scheme(if dark {
-                    "Adwaita-dark"
-                } else {
-                    "Adwaita"
-                })
-            })
-            .sync_create()
-            .build();
-        buffer.connect_modified_changed(glib::clone!(
-            #[weak(rename_to = document)]
-            self,
-            move |_| document.update_title()
+    /// Opens `path`, creating an empty document bound to `path` when the file does not exist yet.
+    ///
+    /// # Errors
+    /// Returns [`DocumentError::Read`] when reading an existing file fails.
+    pub fn open_path(
+        id: DocumentId,
+        path: PathBuf,
+        config: &Config,
+    ) -> Result<Self, DocumentError> {
+        let (text, encoding, disk_stamp, notice) = read_file_contents(&path)?;
+        let handle = CodeEditorHandle::new();
+        handle.load_text(&text);
+        let first_line = handle.line(0);
+        let highlighter = Rc::new(SyntectHighlighter::for_document(
+            Some(&path),
+            first_line.as_deref(),
         ));
-        self.setup_settings();
-        self.setup_search();
-        self.update_location();
-    }
-
-    fn setup_settings(&self) {
-        let imp = self.imp();
-        let settings = application::settings();
-        let view = &*imp.view;
-        // Keys named after the properties of the view they set.
-        for key in [
-            "show-line-numbers",
-            "highlight-current-line",
-            "show-right-margin",
-            "right-margin-position",
-            "tab-width",
-            "auto-indent",
-            "shade-alternate-lines",
-        ] {
-            settings.bind(key, view, key).get().build();
-        }
-        settings
-            .bind("wrap-text", view, "wrap-mode")
-            .get()
-            .mapping(|value, _| {
-                let mode = if value.get::<bool>()? {
-                    gtk::WrapMode::WordChar
-                } else {
-                    gtk::WrapMode::None
-                };
-                Some(mode.to_value())
-            })
-            .build();
-        let handler = settings.connect_changed(
-            Some("insert-spaces"),
-            glib::clone!(
-                #[weak(rename_to = document)]
-                self,
-                move |_, _| document.update_indentation()
-            ),
-        );
-        imp.indentation_changed.replace(Some(handler));
-        self.update_indentation();
-    }
-
-    fn update_indentation(&self) {
-        let makefile = self
-            .buffer()
-            .language()
-            .is_some_and(|language| language.id() == "makefile");
-        self.imp().view.set_insert_spaces_instead_of_tabs(
-            application::settings().boolean("insert-spaces") && !makefile,
-        );
-    }
-
-    fn update_title(&self) {
-        let name = self.name();
-        let title = if self.is_modified() {
-            format!("• {name}")
-        } else {
-            name
+        let doc = Self {
+            id,
+            path: Some(path),
+            handle,
+            highlighter,
+            encoding,
+            disk_stamp,
+            notice,
+            search: DocumentSearch::default(),
         };
-        self.imp().title.replace(title);
-        self.notify_title();
+        doc.apply_editor_settings(config);
+        Ok(doc)
     }
 
-    fn update_location(&self) {
-        let imp = self.imp();
-        let (folder, label) = self.location().map_or_else(Default::default, |location| {
-            let folder = location
-                .parent()
-                .map(|parent| match parent.path() {
-                    Some(path) => shorten_home(&path, &glib::home_dir()),
-                    None => parent.parse_name().into(),
-                })
-                .unwrap_or_default();
-            (folder, location.parse_name().into())
-        });
-        imp.folder.replace(folder);
-        imp.location_label.replace(label);
-        self.notify_folder();
-        self.notify_location_label();
-        self.update_title();
-    }
-
-    fn set_busy(&self, busy: bool) {
-        let imp = self.imp();
-        imp.busy.set(busy);
-        imp.view.set_editable(!busy);
-        self.notify_busy();
-    }
-
-    /// Reads `location` into the document. A file that does not exist yet leaves the
-    /// document empty, to be made when it is saved. The document takes the location and
-    /// turns busy at once, before the future is first polled, so nothing else is opened
-    /// into it meanwhile.
-    pub fn load(
-        &self,
-        location: &gio::File,
-    ) -> impl Future<Output = Result<(), glib::Error>> + use<> {
-        let imp = self.imp();
-        imp.file.set_location(Some(location));
-        self.update_location();
-        imp.banner.set_revealed(false);
-        self.set_busy(true);
-        let loader = sourceview5::FileLoader::new(&self.buffer(), &imp.file);
-        let (loaded, _) = loader.load_future(glib::Priority::DEFAULT);
-        let document = self.clone();
-        let location = location.clone();
-        async move {
-            let result = loaded.await;
-            document.set_busy(false);
-            match result {
-                Ok(()) => {}
-                Err(error) if error.matches(gio::IOErrorEnum::NotFound) => {}
-                Err(error) if error.matches(sourceview5::FileLoaderError::ConversionFallback) => {
-                    document.show_notice(
-                        &gettext(
-                            "Parts of this file are not text and show as codes; saving writes the codes",
-                        ),
-                        false,
-                    );
-                }
-                Err(error) => return Err(error),
-            }
-            let buffer = document.buffer();
-            buffer.set_modified(false);
-            buffer.place_cursor(&buffer.start_iter());
-            document.guess_language();
-            document.remember_disk_state().await;
-            remember_recent(&location);
-            Ok(())
-        }
-    }
-
-    /// Writes the document to its file, or to `target` when given, which then becomes its
-    /// file. `flags` let it save over what [`sourceview5::FileSaver`] would refuse to.
-    pub async fn save(
-        &self,
-        target: Option<&gio::File>,
-        flags: sourceview5::FileSaverFlags,
-    ) -> Result<(), glib::Error> {
-        let imp = self.imp();
-        let buffer = self.buffer();
-        let saver = match target {
-            Some(target) => sourceview5::FileSaver::with_target(&buffer, &imp.file, target),
-            None => sourceview5::FileSaver::new(&buffer, &imp.file),
+    /// Reloads the document from its file on disk, keeping the current line number.
+    ///
+    /// # Errors
+    /// Returns [`DocumentError::Read`] when the file cannot be read.
+    pub fn reload_from_disk(&mut self, config: &Config) -> Result<(), DocumentError> {
+        let Some(path) = self.path.clone() else {
+            return Ok(());
         };
-        saver.set_flags(flags);
-        self.set_busy(true);
-        let result = saver.save_future(glib::Priority::DEFAULT).0.await;
-        self.set_busy(false);
-        result?;
-        if target.is_some() {
-            self.update_location();
-            self.guess_language();
-        }
-        imp.banner.set_revealed(false);
-        self.remember_disk_state().await;
-        if let Some(location) = self.location() {
-            remember_recent(&location);
-        }
+        let (line, _) = self.handle.cursor_line_col();
+        let (text, encoding, disk_stamp, notice) = read_file_contents(&path)?;
+        self.handle.load_text(&text);
+        self.handle.go_to_line(line, 1);
+        self.encoding = encoding;
+        self.disk_stamp = disk_stamp;
+        self.notice = notice;
+        self.refresh_highlighter();
+        self.apply_editor_settings(config);
+        self.refresh_search();
         Ok(())
     }
 
-    fn reload(&self) {
-        let Some(location) = self.location() else {
-            return;
-        };
-        let line = self.line();
-        let loaded = self.load(&location);
-        glib::spawn_future_local(glib::clone!(
-            #[weak(rename_to = document)]
-            self,
-            async move {
-                match loaded.await {
-                    Ok(()) => document.go_to(line, None),
-                    Err(error) => document.show_notice(error.message(), false),
+    /// Saves the document to `target` or its existing path.
+    ///
+    /// When `force_overwrite` is false and the backing file changed on disk since the last load
+    /// or save, returns [`SaveOutcome::NeedsOverwriteConfirm`] without overwriting.
+    ///
+    /// # Errors
+    /// Returns [`DocumentError::Write`] on filesystem failure.
+    pub fn save_to_disk(
+        &mut self,
+        target: Option<PathBuf>,
+        force_overwrite: bool,
+        config: &Config,
+    ) -> Result<SaveOutcome, DocumentError> {
+        let saving_to_new_path = target.is_some();
+        let dest = match target {
+            Some(path) => path,
+            None => match self.path.clone() {
+                Some(path) => path,
+                None => {
+                    return Err(DocumentError::Write {
+                        path: PathBuf::new(),
+                        source: io::Error::new(io::ErrorKind::InvalidInput, "no target path"),
+                    });
                 }
-            }
-        ));
-    }
-
-    fn guess_language(&self) {
-        let buffer = self.buffer();
-        let name = self
-            .location()
-            .and_then(|location| location.basename())
-            .map(|name| name.to_string_lossy().into_owned());
-        let start = buffer.start_iter();
-        let mut end = start;
-        end.forward_chars(4096);
-        let head = buffer.text(&start, &end, false);
-        let (content_type, _) = gio::content_type_guess(name.as_deref(), head.as_bytes());
-        let language = sourceview5::LanguageManager::default()
-            .guess_language(name.as_deref(), Some(&content_type));
-        buffer.set_language(language.as_ref());
-        self.update_indentation();
-    }
-
-    async fn remember_disk_state(&self) {
-        let stamp = match self.location() {
-            Some(location) => stamp(&location).await.ok().flatten(),
-            None => None,
+            },
         };
-        self.imp().on_disk.set(stamp);
-    }
 
-    /// Says so in the banner when the file changed or went away since it was loaded or
-    /// saved here.
-    pub fn check_on_disk(&self) {
-        let (Some(location), Some(known)) = (self.location(), self.imp().on_disk.get()) else {
-            return;
-        };
-        if self.busy() {
-            return;
+        if !force_overwrite && !saving_to_new_path && self.is_externally_modified(&dest) {
+            return Ok(SaveOutcome::NeedsOverwriteConfirm);
         }
-        glib::spawn_future_local(glib::clone!(
-            #[weak(rename_to = document)]
-            self,
-            async move {
-                let Ok(now) = stamp(&location).await else {
-                    return;
-                };
-                // A load or a save meanwhile has a newer answer.
-                if document.busy() || document.imp().on_disk.get() != Some(known) {
-                    return;
-                }
-                match now {
-                    Some(now) if now == known => {}
-                    Some(_) if document.is_modified() => document.show_notice(
-                        &gettext("The file changed on disk; reloading discards your changes"),
-                        true,
-                    ),
-                    Some(_) => document.show_notice(&gettext("The file changed on disk"), true),
-                    None => document.show_notice(
-                        &gettext("The file is no longer on disk; saving writes it again"),
-                        false,
-                    ),
-                }
-            }
-        ));
-    }
 
-    fn show_notice(&self, title: &str, offer_reload: bool) {
-        let banner = &self.imp().banner;
-        banner.set_title(title);
-        banner.set_button_label(offer_reload.then(|| gettext("_Reload")).as_deref());
-        banner.set_revealed(true);
-    }
-
-    /// Puts the cursor on `line`, at `column` if given, both counted from 1 and kept
-    /// within the text.
-    pub fn go_to(&self, line: u32, column: Option<u32>) {
-        let buffer = self.buffer();
-        let line = i32::try_from(line.saturating_sub(1))
-            .unwrap_or(i32::MAX)
-            .min(buffer.line_count() - 1);
-        let Some(mut iter) = buffer.iter_at_line(line) else {
-            return;
-        };
-        if let Some(column) = column {
-            let mut line_end = iter;
-            if !line_end.ends_line() {
-                line_end.forward_to_line_end();
-            }
-            let column = i32::try_from(column.saturating_sub(1)).unwrap_or(i32::MAX);
-            iter.set_line_offset(column.min(line_end.line_offset()));
+        write_file_contents(&dest, &self.handle.text(), self.encoding)?;
+        self.path = Some(dest.clone());
+        self.handle.mark_saved();
+        self.disk_stamp = DiskStamp::read(&dest).ok().flatten();
+        self.notice = None;
+        if saving_to_new_path {
+            self.refresh_highlighter();
+            self.apply_editor_settings(config);
         }
-        buffer.place_cursor(&iter);
-        let view = &self.imp().view;
-        view.scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.5);
-        view.grab_focus();
+        Ok(SaveOutcome::Saved)
     }
 
-    fn setup_search(&self) {
-        let imp = self.imp();
-        let settings = sourceview5::SearchSettings::new();
-        settings.set_wrap_around(true);
-        imp.search_entry
-            .bind_property("text", &settings, "search-text")
-            .sync_create()
-            .build();
-        imp.case_sensitive
-            .bind_property("active", &settings, "case-sensitive")
-            .sync_create()
-            .build();
-        imp.whole_words
-            .bind_property("active", &settings, "at-word-boundaries")
-            .sync_create()
-            .build();
-        imp.regex
-            .bind_property("active", &settings, "regex-enabled")
-            .sync_create()
-            .build();
+    fn is_externally_modified(&self, path: &Path) -> bool {
+        let Some(known) = self.disk_stamp else {
+            return false;
+        };
+        match DiskStamp::read(path) {
+            Ok(Some(current)) => current != known,
+            Ok(None) | Err(_) => false,
+        }
+    }
 
-        let buffer = self.buffer();
-        let search = sourceview5::SearchContext::new(&buffer, Some(&settings));
-        imp.search_bar
-            .bind_property("search-mode-enabled", &search, "highlight")
-            .sync_create()
-            .build();
-        search.connect_occurrences_count_notify(glib::clone!(
-            #[weak(rename_to = document)]
-            self,
-            move |_| document.update_occurrences()
+    /// Checks whether the backing file changed or disappeared on disk and updates `self.notice`.
+    pub fn check_disk_change(&mut self) -> bool {
+        let (Some(path), Some(known)) = (&self.path, self.disk_stamp) else {
+            return false;
+        };
+        let Ok(current) = DiskStamp::read(path) else {
+            return false;
+        };
+        let next = match current {
+            Some(stamp) if stamp == known => None,
+            Some(_) if self.handle.is_modified() => Some(DiskNotice::ExternallyModifiedUnsaved),
+            Some(_) => Some(DiskNotice::ExternallyModified),
+            None => Some(DiskNotice::DeletedOnDisk),
+        };
+        if next.is_some() && self.notice != next {
+            self.notice = next;
+            return true;
+        }
+        false
+    }
+
+    pub fn is_makefile(&self) -> bool {
+        self.highlighter.is_makefile() || self.path.as_deref().is_some_and(is_makefile_path)
+    }
+
+    pub fn effective_indent_with_spaces(&self, insert_spaces: bool) -> bool {
+        insert_spaces && !self.is_makefile()
+    }
+
+    pub fn apply_editor_settings(&self, config: &Config) {
+        self.handle
+            .set_indent_with_spaces(self.effective_indent_with_spaces(config.insert_spaces));
+        self.handle.set_tab_width(config.tab_width);
+        self.handle.set_auto_indent(config.auto_indent);
+    }
+
+    pub fn refresh_highlighter(&mut self) {
+        let first_line = self.handle.line(0);
+        self.highlighter = Rc::new(SyntectHighlighter::for_document(
+            self.path.as_deref(),
+            first_line.as_deref(),
         ));
-        search.connect_regex_error_notify(glib::clone!(
-            #[weak(rename_to = document)]
-            self,
-            move |search| {
-                let entry = &document.imp().search_entry;
-                if search.regex_error().is_some() {
-                    entry.add_css_class("error");
-                } else {
-                    entry.remove_css_class("error");
-                }
-            }
-        ));
-        buffer.connect_mark_set(glib::clone!(
-            #[weak(rename_to = document)]
-            self,
-            move |buffer, _, mark| {
-                if *mark == buffer.get_insert() {
-                    document.update_occurrences();
-                }
-            }
-        ));
-        imp.search_entry.connect_search_changed(glib::clone!(
-            #[weak(rename_to = document)]
-            self,
-            move |_| {
-                let buffer = document.buffer();
-                let from = buffer.selection_bounds().map_or_else(
-                    || buffer.iter_at_mark(&buffer.get_insert()),
-                    |(start, _)| start,
-                );
-                document.select_match(document.search().forward(&from));
-            }
-        ));
-        imp.search_bar
-            .connect_search_mode_enabled_notify(glib::clone!(
-                #[weak(rename_to = document)]
-                self,
-                move |bar| {
-                    if bar.is_search_mode() {
-                        document.update_occurrences();
-                    } else {
-                        document.imp().view.grab_focus();
-                    }
-                }
+        self.handle.invalidate_highlights();
+    }
+
+    pub fn refresh_highlighter_if_changed(&mut self) {
+        let first_line = self.handle.line(0);
+        let detected =
+            crate::syntax::detect_syntax_name(self.path.as_deref(), first_line.as_deref());
+        if detected != self.highlighter.syntax_name() {
+            self.highlighter = Rc::new(SyntectHighlighter::for_document(
+                self.path.as_deref(),
+                first_line.as_deref(),
             ));
-        // Escape closes the search from the text and the buttons too, not only from its
-        // entry.
-        let escape = gtk::ShortcutController::new();
-        escape.add_shortcut(gtk::Shortcut::new(
-            Some(gtk::KeyvalTrigger::new(
-                gtk::gdk::Key::Escape,
-                gtk::gdk::ModifierType::empty(),
-            )),
-            Some(gtk::CallbackAction::new(|widget, _| {
-                let Some(document) = widget.downcast_ref::<Self>() else {
-                    return glib::Propagation::Proceed;
-                };
-                let bar = &document.imp().search_bar;
-                if !bar.is_search_mode() {
-                    return glib::Propagation::Proceed;
-                }
-                bar.set_search_mode(false);
-                glib::Propagation::Stop
-            })),
-        ));
-        self.add_controller(escape);
-        imp.search.set(search).ok();
-    }
-
-    fn search(&self) -> &sourceview5::SearchContext {
-        self.imp()
-            .search
-            .get()
-            .expect("the search is set up with the document")
-    }
-
-    /// Opens the search, with what is selected on one line as the text to find.
-    pub fn show_search(&self, replace: bool) {
-        let imp = self.imp();
-        let buffer = self.buffer();
-        if let Some((start, end)) = buffer.selection_bounds()
-            && start.line() == end.line()
-        {
-            imp.search_entry.set_text(&buffer.text(&start, &end, false));
-        }
-        imp.replace_toggle.set_active(replace);
-        imp.search_bar.set_search_mode(true);
-        imp.search_entry.grab_focus();
-        imp.search_entry.select_region(0, -1);
-    }
-
-    pub fn find_next(&self) {
-        let buffer = self.buffer();
-        let from = buffer
-            .selection_bounds()
-            .map_or_else(|| buffer.iter_at_mark(&buffer.get_insert()), |(_, end)| end);
-        self.select_match(self.search().forward(&from));
-    }
-
-    pub fn find_previous(&self) {
-        let buffer = self.buffer();
-        let from = buffer.selection_bounds().map_or_else(
-            || buffer.iter_at_mark(&buffer.get_insert()),
-            |(start, _)| start,
-        );
-        self.select_match(self.search().backward(&from));
-    }
-
-    fn select_match(&self, found: Option<(gtk::TextIter, gtk::TextIter, bool)>) {
-        if let Some((start, end, _)) = found {
-            let buffer = self.buffer();
-            buffer.select_range(&start, &end);
-            self.imp()
-                .view
-                .scroll_to_mark(&buffer.get_insert(), 0.25, false, 0.0, 0.0);
+            self.handle.invalidate_highlights();
         }
     }
 
-    fn replace_one(&self) {
-        let search = self.search();
-        let buffer = self.buffer();
-        // The bindings assert on a replacement GtkSourceView declines without an error,
-        // which it does for anything but a match it has counted.
-        if let Some((mut start, mut end)) = buffer.selection_bounds()
-            && search.occurrence_position(&start, &end) > 0
-            && search
-                .replace(&mut start, &mut end, &self.imp().replace_entry.text())
-                .is_ok()
+    pub fn is_blank(&self) -> bool {
+        self.path.is_none() && self.handle.is_empty() && !self.handle.is_modified()
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.handle.is_modified()
+    }
+
+    pub fn title(&self) -> String {
+        self.path.as_deref().and_then(Path::file_name).map_or_else(
+            || tr!("untitled-document"),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    pub fn folder(&self) -> String {
+        let Some(parent) = self.path.as_deref().and_then(Path::parent) else {
+            return String::new();
+        };
+        if parent.as_os_str().is_empty() {
+            return String::new();
+        }
+        shorten_home(parent, &meridian_dirs::home())
+    }
+
+    pub fn tooltip(&self) -> String {
+        self.path
+            .as_deref()
+            .map_or_else(String::new, |path| path.display().to_string())
+    }
+
+    pub fn line_ending_label(&self) -> &'static str {
+        match self.handle.line_ending() {
+            LineEnding::Lf => "LF",
+            LineEnding::CrLf => "CRLF",
+        }
+    }
+
+    pub fn refresh_search(&mut self) {
+        let version = self.handle.version();
+        let outcome = self
+            .handle
+            .with_buffer(|buffer| search::find_all(buffer, &self.search.params));
+        self.search.matches = outcome.matches;
+        self.search.regex_error = outcome.regex_error;
+        self.search.buffer_version = version;
+        self.search.active_match =
+            search::active_match_index(&self.search.matches, self.handle.selection());
+    }
+
+    pub fn sync_search_selection(&mut self) {
+        if !self.search.open {
+            return;
+        }
+        if self.search.buffer_version == self.handle.version() {
+            self.search.active_match =
+                search::active_match_index(&self.search.matches, self.handle.selection());
+        } else {
+            self.refresh_search();
+        }
+    }
+
+    pub fn select_match_at(&mut self, index: usize) {
+        let Some(found) = self.search.matches.get(index).copied() else {
+            return;
+        };
+        self.handle.set_selection(found.start, found.end);
+        self.search.active_match = Some(index);
+    }
+
+    pub fn find_next(&mut self) {
+        self.sync_search_selection();
+        let cursor = self.handle.cursor();
+        let selection = self.handle.selection();
+        if let Some(index) = search::next_match_index(&self.search.matches, cursor, selection) {
+            self.select_match_at(index);
+        }
+    }
+
+    pub fn find_previous(&mut self) {
+        self.sync_search_selection();
+        let cursor = self.handle.cursor();
+        let selection = self.handle.selection();
+        if let Some(index) = search::prev_match_index(&self.search.matches, cursor, selection) {
+            self.select_match_at(index);
+        }
+    }
+
+    pub fn replace_current(&mut self) {
+        self.sync_search_selection();
+        if let Some(index) = self.search.active_match
+            && let Some(target) = self.search.matches.get(index).copied()
+            && let Some(end) = search::replace_match(
+                &self.handle,
+                target,
+                &self.search.replacement,
+                &self.search.params,
+            )
         {
-            buffer.place_cursor(&end);
+            self.handle.set_cursor(end.line, end.col);
+            self.refresh_search();
+            self.find_next();
+            return;
         }
         self.find_next();
     }
 
-    fn replace_all(&self) {
-        let search = self.search();
-        // The bindings assert that nothing replaced is an error. The count stays unknown
-        // until the whole text has been searched, which takes a while in a large file, so
-        // until then one match found from the start stands for it.
-        let found = match search.occurrences_count() {
-            0 => false,
-            count if count > 0 => true,
-            _ => search.forward(&self.buffer().start_iter()).is_some(),
-        };
-        if found {
-            let _ = search.replace_all(&self.imp().replace_entry.text());
-        }
+    pub fn replace_all(&mut self) -> usize {
+        self.sync_search_selection();
+        let count = search::replace_all_matches(
+            &self.handle,
+            &self.search.matches,
+            &self.search.replacement,
+            &self.search.params,
+        );
+        self.refresh_search();
+        count
     }
 
-    fn update_occurrences(&self) {
-        let imp = self.imp();
-        let Some(search) = imp.search.get() else {
-            return;
-        };
-        if !imp.search_bar.is_search_mode() {
-            return;
-        }
-        let count = search.occurrences_count();
-        let label = if imp.search_entry.text().is_empty() || count < 0 {
-            String::new()
-        } else if count == 0 {
-            gettext("No results")
-        } else {
-            let position = self
-                .buffer()
-                .selection_bounds()
-                .map_or(0, |(start, end)| search.occurrence_position(&start, &end));
-            if position > 0 {
-                fill(
-                    // Translators: the number of the match selected, then of all the matches.
-                    &gettext("%s of %s"),
-                    &[&position.to_string(), &count.to_string()],
-                )
-            } else {
-                fill(
-                    // Translators: how many matches the search found.
-                    &ngettext("%s result", "%s results", count.unsigned_abs()),
-                    &[&count.to_string()],
-                )
-            }
-        };
-        imp.occurrences.set_label(&label);
+    pub fn cursor_pos(&self) -> CodePos {
+        self.handle.cursor()
     }
 }
 
-async fn stamp(location: &gio::File) -> Result<Option<Stamp>, glib::Error> {
-    match location
-        .query_info_future(
-            STAMP_ATTRIBUTES,
-            gio::FileQueryInfoFlags::NONE,
-            glib::Priority::DEFAULT,
-        )
-        .await
+fn read_file_contents(
+    path: &Path,
+) -> Result<(String, FileEncoding, Option<DiskStamp>, Option<DiskNotice>), DocumentError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok((String::new(), FileEncoding::Utf8, None, None));
+        }
+        Err(source) => {
+            return Err(DocumentError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    let disk_stamp = DiskStamp::read(path).ok().flatten();
+    let (encoding, body) = match bytes.strip_prefix(UTF8_BOM) {
+        Some(rest) => (FileEncoding::Utf8Bom, rest),
+        None => (FileEncoding::Utf8, bytes.as_slice()),
+    };
+    match std::str::from_utf8(body) {
+        Ok(valid) => Ok((valid.to_owned(), encoding, disk_stamp, None)),
+        Err(_) => Ok((
+            String::from_utf8_lossy(body).into_owned(),
+            encoding,
+            disk_stamp,
+            Some(DiskNotice::LossyUtf8),
+        )),
+    }
+}
+
+fn write_file_contents(
+    path: &Path,
+    text: &str,
+    encoding: FileEncoding,
+) -> Result<(), DocumentError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
     {
-        Ok(info) => Ok(Some((
-            info.attribute_uint64("time::modified"),
-            info.attribute_uint32("time::modified-usec"),
-        ))),
-        Err(error) if error.matches(gio::IOErrorEnum::NotFound) => Ok(None),
-        Err(error) => Err(error),
+        fs::create_dir_all(parent).map_err(|source| DocumentError::Write {
+            path: parent.to_owned(),
+            source,
+        })?;
     }
+    let mut bytes = Vec::with_capacity(text.len() + UTF8_BOM.len());
+    if encoding == FileEncoding::Utf8Bom {
+        bytes.extend_from_slice(UTF8_BOM);
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    fs::write(path, bytes).map_err(|source| DocumentError::Write {
+        path: path.to_owned(),
+        source,
+    })
 }
 
-fn remember_recent(location: &gio::File) {
-    gtk::RecentManager::default().add_item(&location.uri());
-}
-
-/// `path` with the home folder written as `~`.
-fn shorten_home(path: &Path, home: &Path) -> String {
+/// Formats `path` with the user's home folder replaced by `~`.
+pub fn shorten_home(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Ok(rest) => format!("~/{}", rest.display()),
@@ -730,27 +481,29 @@ fn shorten_home(path: &Path, home: &Path) -> String {
     }
 }
 
-/// What the go-to-line entry takes: a line, or a line and a column after a colon, both
-/// counted from 1.
-pub fn parse_line(text: &str) -> Option<(u32, Option<u32>)> {
-    let (line, column) = match text.trim().split_once(':') {
-        Some((line, column)) => (line, Some(column.trim())),
+/// Parses a 1-based line or `line:column` target (such as `"12"` or `"12:4"`).
+pub fn parse_line_col(text: &str) -> Option<(usize, Option<usize>)> {
+    let (line_text, col_text) = match text.trim().split_once(':') {
+        Some((line, col)) => (line, Some(col.trim())),
         None => (text, None),
     };
-    let line = line.trim().parse().ok().filter(|&line| line > 0)?;
-    let column = match column {
+    let line = line_text.trim().parse::<usize>().ok().filter(|&n| n > 0)?;
+    let col = match col_text {
         Some("") | None => None,
-        Some(column) => Some(column.parse().ok().filter(|&column| column > 0)?),
+        Some(raw) => Some(raw.parse::<usize>().ok().filter(|&n| n > 0)?),
     };
-    Some((line, column))
+    Some((line, col))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
-    fn the_home_folder_reads_as_a_tilde() {
+    fn shorten_home_replaces_prefix_only_on_directory_boundary() {
         let home = Path::new("/home/me");
         assert_eq!(shorten_home(Path::new("/home/me"), home), "~");
         assert_eq!(shorten_home(Path::new("/home/me/notes"), home), "~/notes");
@@ -762,18 +515,115 @@ mod tests {
     }
 
     #[test]
-    fn a_line_alone_or_with_a_column() {
-        assert_eq!(parse_line("12"), Some((12, None)));
-        assert_eq!(parse_line(" 12:4 "), Some((12, Some(4))));
-        assert_eq!(parse_line("12:"), Some((12, None)));
+    fn parse_line_col_accepts_one_based_line_and_optional_column() {
+        assert_eq!(parse_line_col("12"), Some((12, None)));
+        assert_eq!(parse_line_col(" 12:4 "), Some((12, Some(4))));
+        assert_eq!(parse_line_col("12:"), Some((12, None)));
+        assert_eq!(parse_line_col("0"), None);
+        assert_eq!(parse_line_col("3:0"), None);
+        assert_eq!(parse_line_col(""), None);
+        assert_eq!(parse_line_col("abc"), None);
+        assert_eq!(parse_line_col("3:x"), None);
     }
 
     #[test]
-    fn lines_and_columns_start_at_one() {
-        assert_eq!(parse_line("0"), None);
-        assert_eq!(parse_line("3:0"), None);
-        assert_eq!(parse_line(""), None);
-        assert_eq!(parse_line("x"), None);
-        assert_eq!(parse_line("3:x"), None);
+    fn makefile_forces_tabs_even_when_insert_spaces_is_enabled() {
+        let config = Config {
+            insert_spaces: true,
+            ..Config::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let make_path = dir.path().join("Makefile");
+        let rust_path = dir.path().join("main.rs");
+
+        let make_doc = Document::open_path(DocumentId(1), make_path, &config).unwrap();
+        assert!(make_doc.is_makefile());
+        assert!(!make_doc.effective_indent_with_spaces(true));
+
+        let rust_doc = Document::open_path(DocumentId(2), rust_path, &config).unwrap();
+        assert!(!rust_doc.is_makefile());
+        assert!(rust_doc.effective_indent_with_spaces(true));
+    }
+
+    #[test]
+    fn preserves_utf8_bom_and_crlf_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("win.txt");
+        let mut raw = UTF8_BOM.to_vec();
+        raw.extend_from_slice(b"first\r\nsecond\r\n");
+        fs::write(&path, &raw).unwrap();
+
+        let config = Config::default();
+        let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
+        assert_eq!(doc.encoding, FileEncoding::Utf8Bom);
+        assert_eq!(doc.handle.line_ending(), LineEnding::CrLf);
+
+        doc.handle.set_cursor(0, 5);
+        doc.handle.insert("!");
+        assert_eq!(
+            doc.save_to_disk(None, false, &config).unwrap(),
+            SaveOutcome::Saved
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"\xEF\xBB\xBFfirst!\r\nsecond\r\n"
+        );
+    }
+
+    #[test]
+    fn nonexistent_path_opens_empty_and_creates_file_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brand-new.txt");
+        let config = Config::default();
+
+        let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
+        assert!(doc.handle.is_empty());
+        assert!(!path.exists());
+
+        doc.handle.insert("hello");
+        assert_eq!(
+            doc.save_to_disk(None, false, &config).unwrap(),
+            SaveOutcome::Saved
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
+    }
+
+    #[test]
+    fn detects_external_disk_changes_and_blocks_blind_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, "initial").unwrap();
+        let config = Config::default();
+
+        let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "changed externally").unwrap();
+
+        assert!(doc.check_disk_change());
+        assert_eq!(doc.notice, Some(DiskNotice::ExternallyModified));
+        assert_eq!(
+            doc.save_to_disk(None, false, &config).unwrap(),
+            SaveOutcome::NeedsOverwriteConfirm
+        );
+
+        doc.reload_from_disk(&config).unwrap();
+        assert_eq!(doc.handle.text(), "changed externally");
+        assert_eq!(doc.notice, None);
+
+        fs::remove_file(&path).unwrap();
+        assert!(doc.check_disk_change());
+        assert_eq!(doc.notice, Some(DiskNotice::DeletedOnDisk));
+    }
+
+    #[test]
+    fn flags_invalid_utf8_with_lossy_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("binary.bin");
+        fs::write(&path, [0x61, 0xff, 0x62]).unwrap();
+        let config = Config::default();
+
+        let doc = Document::open_path(DocumentId(1), path, &config).unwrap();
+        assert_eq!(doc.notice, Some(DiskNotice::LossyUtf8));
+        assert!(doc.handle.text().contains('\u{FFFD}'));
     }
 }

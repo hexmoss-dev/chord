@@ -1,113 +1,83 @@
 # Chord build and install tasks.
 #
-# `build` needs cargo and blueprint-compiler; `install` only copies what is already in
-# target/release, so the two can run on different machines sharing this directory.
+# `build` needs cargo; `install` only copies what is already in target/release,
+# so the two can run as different users sharing this directory.
 #
 #   just build
 #   sudo just install              (prefix /usr/local)
-#   just prefix=$HOME/.local install
+#   just prefix=$HOME/.local build install
 #   just set-default               (once, per user)
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-app_id := "io.github.sachesi.chord"
+app_id := "io.github.meridian_de.chord"
+crate := "chord"
 prefix := env("PREFIX", "/usr/local")
 destdir := env("DESTDIR", "")
 bindir := destdir + prefix + "/bin"
 datadir := destdir + prefix + "/share"
 release := "target/release"
-schema_dir := "target/schemas"
-pot_dir := "target/pot"
-check_dir := "target/check"
-version := `sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml`
+# English is built in; each other language is read from the data folders.
+translations := `(ls locale/*/chord.ftl | grep -v /en-US/ || true) | paste -sd' ' -`
 
 default:
     @just --list
 
 # Release build.
 build:
-    CHORD_LOCALEDIR={{prefix}}/share/locale cargo build --release
+    cargo build --release --locked
 
 # Debug build.
 build-debug:
-    cargo build
+    cargo build --locked
 
-# Compile the GSettings schema into target/schemas for running uninstalled.
-schemas:
-    mkdir -p {{schema_dir}}
-    cp data/{{app_id}}.gschema.xml {{schema_dir}}/
-    glib-compile-schemas {{schema_dir}}
+# Run the debug build uninstalled with translations from locale/: just run [FILE…]
+run *args: build-debug
+    XDG_DATA_DIRS="$PWD:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" target/debug/{{crate}} {{args}}
 
-# Run the debug build uninstalled: just run [FILE…]
-run *args: build-debug schemas
-    GSETTINGS_SCHEMA_DIR={{schema_dir}} target/debug/chord {{args}}
-
-# Lints: rustfmt, clippy, blueprint, schema, desktop file and metainfo validation.
+# Formatting, clippy, desktop entry, and metainfo validation.
 check:
     cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    mkdir -p {{check_dir}}
-    blueprint-compiler batch-compile {{check_dir}} data/ui data/ui/*.blp >/dev/null
-    glib-compile-schemas --strict --dry-run data
+    cargo clippy --all-targets --locked -- -D warnings
     desktop-file-validate data/{{app_id}}.desktop
-    appstreamcli validate --no-net data/{{app_id}}.metainfo.xml
-    for lang in $(cat po/LINGUAS); do msgfmt -c -o /dev/null po/$lang.po; done
+    appstreamcli validate --no-net --pedantic data/{{app_id}}.metainfo.xml
 
-# Regenerate po/chord.pot from the Rust sources, the Blueprint files, the desktop entry,
-# the metainfo and the schema.
-pot:
-    mkdir -p {{pot_dir}}/ui
-    blueprint-compiler batch-compile {{pot_dir}}/ui data/ui data/ui/*.blp >/dev/null
-    # xgettext has no Rust mode; the C lexer copes once lifetimes ('a, 'static) are stripped.
-    rm -rf {{pot_dir}}/src && cp -r src {{pot_dir}}/src
-    find {{pot_dir}}/src -name '*.rs' -exec sed -i -E "s/'([A-Za-z_][A-Za-z0-9_]*)([^'A-Za-z0-9_]|$)/\1\2/g" {} +
-    xgettext --from-code=UTF-8 --package-name=chord --package-version={{version}} \
-        --msgid-bugs-address=https://github.com/sachesi/chord/issues \
-        --language=C --keyword= --keyword=gettext --keyword=ngettext:1,2 \
-        --flag=gettext:1:no-c-format --flag=ngettext:1:no-c-format --flag=ngettext:2:no-c-format \
-        --add-comments=Translators --sort-by-file --directory={{pot_dir}} -o po/chord.pot $(cd {{pot_dir}} && find src -name '*.rs' | sort)
-    xgettext -j --from-code=UTF-8 --package-name=chord --package-version={{version}} --msgid-bugs-address=https://github.com/sachesi/chord/issues --add-comments=Translators --sort-by-file --directory={{pot_dir}} -o po/chord.pot $(cd {{pot_dir}} && ls ui/*.ui)
-    xgettext -j --from-code=UTF-8 --package-name=chord --package-version={{version}} --msgid-bugs-address=https://github.com/sachesi/chord/issues --language=Desktop --sort-by-file -o po/chord.pot data/{{app_id}}.desktop
-    xgettext -j --from-code=UTF-8 --package-name=chord --package-version={{version}} --msgid-bugs-address=https://github.com/sachesi/chord/issues --sort-by-file -o po/chord.pot data/{{app_id}}.metainfo.xml data/{{app_id}}.gschema.xml
-
-# Merge the current template into every po/<lang>.po.
-po: pot
-    for lang in $(cat po/LINGUAS); do msgmerge --update --backup=none --quiet po/$lang.po po/chord.pot; done
-    for lang in $(cat po/LINGUAS); do msgfmt --statistics -o /dev/null po/$lang.po; done
-
-# Unit tests.
+# Unit, catalog, and UI tests.
 test:
-    cargo test
+    cargo test --locked
+
+# Advisories, licenses, and sources of dependencies.
+deny:
+    cargo deny check
 
 # Install the release build. Does not build: run `just build` first.
 install:
-    @test -x {{release}}/chord || { echo "error: {{release}}/chord missing; run 'just build' first" >&2; exit 1; }
-    install -Dm755 {{release}}/chord {{bindir}}/chord
-    mkdir -p {{datadir}}/applications {{datadir}}/metainfo
-    msgfmt --desktop --template=data/{{app_id}}.desktop -d po -o {{datadir}}/applications/{{app_id}}.desktop
-    msgfmt --xml --template=data/{{app_id}}.metainfo.xml -d po -o {{datadir}}/metainfo/{{app_id}}.metainfo.xml
-    install -Dm644 data/{{app_id}}.gschema.xml {{datadir}}/glib-2.0/schemas/{{app_id}}.gschema.xml
-    install -Dm644 data/icons/hicolor/scalable/apps/{{app_id}}.svg {{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg
-    install -Dm644 data/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg {{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg
-    for lang in $(cat po/LINGUAS); do install -d {{datadir}}/locale/$lang/LC_MESSAGES; msgfmt -o {{datadir}}/locale/$lang/LC_MESSAGES/chord.mo po/$lang.po; done
-    # A staged install (DESTDIR) leaves the caches to the package manager's triggers.
-    [ -n "{{destdir}}" ] || glib-compile-schemas {{datadir}}/glib-2.0/schemas
-    [ -n "{{destdir}}" ] || update-desktop-database -q {{datadir}}/applications || true
-    [ -n "{{destdir}}" ] || gtk4-update-icon-cache -qtf {{datadir}}/icons/hicolor || gtk-update-icon-cache -qtf {{datadir}}/icons/hicolor || true
+    @test -x {{release}}/{{crate}} || { echo "error: {{release}}/{{crate}} missing; run 'just build' first" >&2; exit 1; }
+    install -Dm755 {{release}}/{{crate}} "{{bindir}}/{{crate}}"
+    install -Dm644 data/{{app_id}}.desktop "{{datadir}}/applications/{{app_id}}.desktop"
+    install -Dm644 data/{{app_id}}.metainfo.xml "{{datadir}}/metainfo/{{app_id}}.metainfo.xml"
+    install -Dm644 data/icons/hicolor/scalable/apps/{{app_id}}.svg "{{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg"
+    install -Dm644 data/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg "{{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg"
+    for file in {{translations}}; do install -Dm644 "$file" "{{datadir}}/$file"; done
+    # A staged install (DESTDIR) leaves cache updates to the package manager's triggers.
+    [ -n "{{destdir}}" ] || update-desktop-database -q "{{datadir}}/applications" || true
+    [ -n "{{destdir}}" ] || gtk4-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || gtk-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || true
     @echo "installed to {{prefix}}"
 
+# Remove what install put in place, with the same prefix.
 uninstall:
-    rm -f {{bindir}}/chord
-    rm -f {{datadir}}/applications/{{app_id}}.desktop {{datadir}}/metainfo/{{app_id}}.metainfo.xml
-    rm -f {{datadir}}/glib-2.0/schemas/{{app_id}}.gschema.xml
-    rm -f {{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg {{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg
-    for lang in $(cat po/LINGUAS); do rm -f {{datadir}}/locale/$lang/LC_MESSAGES/chord.mo; done
-    glib-compile-schemas {{datadir}}/glib-2.0/schemas || true
-    update-desktop-database -q {{datadir}}/applications || true
-    # A cache that still lists the removed icons hides the same icons installed elsewhere.
-    gtk4-update-icon-cache -qtf {{datadir}}/icons/hicolor || gtk-update-icon-cache -qtf {{datadir}}/icons/hicolor || true
+    rm -f "{{bindir}}/{{crate}}"
+    rm -f "{{datadir}}/applications/{{app_id}}.desktop" "{{datadir}}/applications/io.github.sachesi.chord.desktop" "{{datadir}}/metainfo/{{app_id}}.metainfo.xml"
+    rm -f "{{datadir}}/icons/hicolor/scalable/apps/{{app_id}}.svg" "{{datadir}}/icons/hicolor/symbolic/apps/{{app_id}}-symbolic.svg"
+    for file in {{translations}}; do rm -f "{{datadir}}/$file"; done
+    update-desktop-database -q "{{datadir}}/applications" || true
+    gtk4-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || gtk-update-icon-cache -qtf "{{datadir}}/icons/hicolor" || true
 
 # Make Chord the default for plain text for the current user.
 set-default:
     xdg-mime default {{app_id}}.desktop text/plain
     @echo "text/plain -> $(xdg-mime query default text/plain)"
+
+# Remove build artifacts.
+clean:
+    cargo clean

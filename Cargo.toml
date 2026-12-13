@@ -4,20 +4,52 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 license = "GPL-3.0-or-later"
-description = "A GTK4 text editor"
-repository = "https://github.com/sachesi/chord"
+description = "Text editor of the Meridian desktop"
+repository = "https://github.com/meridian-de/chord"
 readme = "README.md"
 
-[dependencies]
-adw = { package = "libadwaita", version = "0.9.2", features = ["v1_9"] }
-gettext-rs = { version = "0.8", features = ["gettext-system"] }
-gio = "0.22.10"
-glib = "0.22.10"
-gtk = { package = "gtk4", version = "0.11.5", features = ["v4_22"] }
-sourceview5 = "0.11.2"
+[[bin]]
+name = "chord"
+path = "src/main.rs"
 
-[build-dependencies]
-glib-build-tools = "0.22"
+[dependencies]
+meridian-dirs = { path = "../meridian/crates/meridian-dirs", version = "0.3.0" }
+meridian-i18n = { path = "../meridian/crates/meridian-i18n", version = "0.3.0" }
+meridian-loop = { path = "../meridian/crates/meridian-loop", version = "0.3.0" }
+meridian-toolkit = { path = "../meridian/crates/meridian-toolkit", version = "0.3.0" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+thiserror = "2"
+toml = "1.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+fluent-syntax = "0.12"
+meridian-toolkit = { path = "../meridian/crates/meridian-toolkit", version = "0.3.0", features = ["testing"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+must_use_candidate = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

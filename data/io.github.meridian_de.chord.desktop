@@ -1,0 +1,22 @@
+[Desktop Entry]
+Name=Chord
+Name[uk]=Chord
+GenericName=Text Editor
+GenericName[uk]=Текстовий редактор
+Comment=Edit text files
+Comment[uk]=Редагування текстових файлів
+Exec=chord %U
+Icon=io.github.meridian_de.chord
+Terminal=false
+Type=Application
+Categories=Utility;TextEditor;
+MimeType=text/plain;
+StartupNotify=true
+Keywords=text;editor;plain;code;config;
+Keywords[uk]=text;editor;plain;code;config;текст;редактор;код;конфігурація;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[uk]=Нове вікно
+Exec=chord --new-window
