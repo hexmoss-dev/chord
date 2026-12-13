@@ -1,0 +1,532 @@
+//! Declarative view builders for the tab bar, search bar, editor surface,
+//! status bar, and modal confirmation dialogs.
+
+use std::rc::Rc;
+
+use meridian_toolkit::{paint, prelude::*, style::DIM};
+
+use crate::{
+    app::{EditorWindow, GoToLineState, Message, OverwriteConfirm, WindowId},
+    config::{Config, effective_font_size},
+    document::{DiskNotice, Document, parse_line_col},
+    tr,
+};
+
+const SEARCH_FIELD_HEIGHT: f32 = 34.0;
+const SEARCH_FIELD_RADIUS: f32 = 10.0;
+const STATUS_BAR_HEIGHT: f32 = 28.0;
+const NARROW_SEARCH_WIDTH: f32 = 600.0;
+const NARROW_STATUS_WIDTH: f32 = 520.0;
+const TOGGLE_PILL_MIN_WIDTH: f32 = 38.0;
+
+pub fn build_pinned_header(window: &EditorWindow) -> Option<View<Message>> {
+    let mut rows: Vec<View<Message>> = Vec::new();
+    if window.tabs.len() > 1 {
+        rows.push(build_tab_bar(window));
+    }
+    if let Some(doc) = window.active_document() {
+        if let Some(notice) = doc.notice {
+            rows.push(build_notice_banner(window.id, notice));
+        }
+        if doc.search.open {
+            rows.push(build_search_panel(window.id, doc, window.width));
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(column(rows).spacing(4.0).into())
+}
+
+fn build_tab_bar(window: &EditorWindow) -> View<Message> {
+    let win_id = window.id;
+    let tab_count = window.tabs.len();
+    let tab_entries: Vec<TabItem<Message>> = window
+        .tabs
+        .iter()
+        .map(|doc| {
+            let mut tab = TabItem::new(doc.title())
+                .modified(doc.is_modified())
+                .key(doc.id);
+            let folder = doc.folder();
+            if !folder.is_empty() {
+                tab = tab.subtitle(folder);
+            }
+            let tip = doc.tooltip();
+            if !tip.is_empty() {
+                tab = tab.tooltip(tip);
+            }
+            tab
+        })
+        .collect();
+
+    tab_bar_items(
+        tab_entries,
+        window.active_tab,
+        move |idx| Message::SelectTab(win_id, idx),
+        move |idx| Message::RequestCloseTab(win_id, idx),
+    )
+    .auto_hide(true)
+    .on_new_tab(Message::NewTab(win_id))
+    .tab_menu(move |idx| {
+        let mut actions = vec![MenuItem::new(
+            tr!("action-close-tab"),
+            Message::RequestCloseTab(win_id, idx),
+        )];
+        if tab_count > 1 {
+            actions.push(MenuItem::new(
+                tr!("action-close-others"),
+                Message::RequestCloseOtherTabs(win_id, idx),
+            ));
+            actions.push(MenuItem::new(
+                tr!("action-move-to-new-window"),
+                Message::MoveTabToNewWindow(win_id, idx),
+            ));
+        }
+        vec![actions]
+    })
+    .margin(Insets::xy(8.0, 2.0))
+    .key(("tab-bar", win_id.0))
+    .into()
+}
+
+fn build_notice_banner(win_id: WindowId, notice: DiskNotice) -> View<Message> {
+    let text = match notice {
+        DiskNotice::ExternallyModified => tr!("notice-file-changed"),
+        DiskNotice::ExternallyModifiedUnsaved => tr!("notice-file-changed-unsaved"),
+        DiskNotice::DeletedOnDisk => tr!("notice-file-deleted"),
+        DiskNotice::LossyUtf8 => tr!("notice-lossy-utf8"),
+    };
+    let mut bar = banner(text)
+        .warning()
+        .on_dismiss(Message::DismissNotice(win_id));
+    if notice.offers_reload() {
+        bar = bar.action(tr!("action-reload"), Message::ReloadActive(win_id));
+    }
+    bar.key(("disk-notice", win_id.0)).into()
+}
+
+fn build_search_panel(win_id: WindowId, doc: &Document, window_width: f32) -> View<Message> {
+    let narrow = window_width < NARROW_SEARCH_WIDTH;
+    let mut rows = build_find_rows(win_id, doc, narrow);
+    if doc.search.replace_open {
+        rows.extend(build_replace_rows(win_id, doc, narrow));
+    }
+    let panel: View<Message> = column(rows)
+        .spacing(6.0)
+        .margin(Insets::xy(10.0, 8.0))
+        .into();
+    overlay![panel]
+        .background(Paint::Foreground(0.04))
+        .shortcut("Escape", Message::CloseSearch(win_id))
+        .key(("search-panel", win_id.0))
+        .into()
+}
+
+fn build_find_entry_pill(win_id: WindowId, doc: &Document, narrow: bool) -> View<Message> {
+    let min_width = if narrow { 100.0 } else { 180.0 };
+    let query_field = entry(&doc.search.params.query)
+        .placeholder(tr!("search-find-placeholder"))
+        .accessible_name(tr!("search-find-placeholder"))
+        .on_input(move |text| Message::SearchQueryChanged(win_id, text))
+        .on_submit(Message::FindNext(win_id))
+        .align(Align::Fill, Align::Center)
+        .margin(Insets::x(10.0))
+        .key(("find-entry", win_id.0));
+    let mut field_pill: View<Message> = overlay![query_field]
+        .min_size(min_width, SEARCH_FIELD_HEIGHT)
+        .radius(SEARCH_FIELD_RADIUS)
+        .clip()
+        .background(Paint::Foreground(0.1))
+        .focus_within()
+        .expand_width()
+        .into();
+    if let Some(error) = &doc.search.regex_error {
+        field_pill = field_pill.border(1.0, paint::ERROR).tooltip(error.clone());
+    }
+    field_pill
+}
+
+fn build_match_count(win_id: WindowId, doc: &Document) -> Option<View<Message>> {
+    let count_text = match_count_label(doc);
+    if count_text.is_empty() {
+        return None;
+    }
+    let mut lbl = label(count_text)
+        .font(Font::SMALL)
+        .align(Align::Center, Align::Center)
+        .key(("match-count", win_id.0));
+    if let Some(error) = &doc.search.regex_error {
+        lbl = lbl.color(paint::ERROR).tooltip(error.clone());
+    } else {
+        lbl = lbl.opacity(DIM);
+    }
+    Some(lbl.into())
+}
+
+fn build_find_rows(win_id: WindowId, doc: &Document, narrow: bool) -> Vec<View<Message>> {
+    let search = &doc.search;
+    let has_matches = !search.matches.is_empty();
+    let field_pill = build_find_entry_pill(win_id, doc, narrow);
+    let count_view = build_match_count(win_id, doc);
+    let prev_btn = icon_button("go-up-symbolic", tr!("action-previous-match"))
+        .small()
+        .enabled(has_matches)
+        .on_press(Message::FindPrevious(win_id));
+    let next_btn = icon_button("go-down-symbolic", tr!("action-next-match"))
+        .small()
+        .enabled(has_matches)
+        .on_press(Message::FindNext(win_id));
+    let case_btn = toggle_pill(
+        "Aa",
+        tr!("action-match-case"),
+        search.params.case_sensitive,
+        Message::ToggleSearchCase(win_id),
+    );
+    let word_btn = toggle_pill(
+        "W",
+        tr!("action-whole-words"),
+        search.params.whole_word,
+        Message::ToggleSearchWholeWord(win_id),
+    );
+    let regex_btn = toggle_pill(
+        ".*",
+        tr!("action-regex"),
+        search.params.regex,
+        Message::ToggleSearchRegex(win_id),
+    );
+    let replace_toggle = icon_button("edit-find-replace-symbolic", tr!("action-toggle-replace"))
+        .small()
+        .toggled(search.replace_open)
+        .on_press(Message::ToggleReplaceBar(win_id));
+    let close_btn = icon_button("window-close-symbolic", tr!("action-close-search"))
+        .flat()
+        .small()
+        .on_press(Message::CloseSearch(win_id));
+
+    if narrow {
+        let primary = row![field_pill, prev_btn, next_btn, close_btn]
+            .spacing(6.0)
+            .align(Align::Fill, Align::Center)
+            .into();
+        let options = row![
+            ..count_view,
+            empty().expand_width(),
+            case_btn,
+            word_btn,
+            regex_btn,
+            replace_toggle,
+        ]
+        .spacing(6.0)
+        .align(Align::Fill, Align::Center)
+        .into();
+        vec![primary, options]
+    } else {
+        vec![
+            row![
+                field_pill,
+                ..count_view,
+                prev_btn,
+                next_btn,
+                case_btn,
+                word_btn,
+                regex_btn,
+                replace_toggle,
+                close_btn,
+            ]
+            .spacing(6.0)
+            .align(Align::Fill, Align::Center)
+            .into(),
+        ]
+    }
+}
+
+fn build_replace_rows(win_id: WindowId, doc: &Document, narrow: bool) -> Vec<View<Message>> {
+    let min_width = if narrow { 100.0 } else { 180.0 };
+    let has_matches = !doc.search.matches.is_empty();
+    let replace_field = entry(&doc.search.replacement)
+        .placeholder(tr!("search-replace-placeholder"))
+        .accessible_name(tr!("search-replace-placeholder"))
+        .on_input(move |text| Message::ReplaceTextChanged(win_id, text))
+        .on_submit(Message::ReplaceOne(win_id))
+        .align(Align::Fill, Align::Center)
+        .margin(Insets::x(10.0))
+        .key(("replace-entry", win_id.0));
+    let field_pill = overlay![replace_field]
+        .min_size(min_width, SEARCH_FIELD_HEIGHT)
+        .radius(SEARCH_FIELD_RADIUS)
+        .clip()
+        .background(Paint::Foreground(0.1))
+        .focus_within()
+        .expand_width();
+    let replace_btn = button(tr!("action-replace"))
+        .small()
+        .enabled(has_matches)
+        .on_press(Message::ReplaceOne(win_id));
+    let replace_all_btn = button(tr!("action-replace-all"))
+        .small()
+        .enabled(has_matches)
+        .on_press(Message::ReplaceAll(win_id));
+
+    if narrow {
+        vec![
+            row![field_pill].align(Align::Fill, Align::Center).into(),
+            row![empty().expand_width(), replace_btn, replace_all_btn]
+                .spacing(6.0)
+                .align(Align::Fill, Align::Center)
+                .into(),
+        ]
+    } else {
+        vec![
+            row![field_pill, replace_btn, replace_all_btn]
+                .spacing(6.0)
+                .align(Align::Fill, Align::Center)
+                .into(),
+        ]
+    }
+}
+
+fn toggle_pill(
+    caption: &str,
+    accessible: String,
+    active: bool,
+    on_press: Message,
+) -> Button<Message> {
+    let btn = button(caption)
+        .small()
+        .min_size(TOGGLE_PILL_MIN_WIDTH, 28.0)
+        .tooltip(accessible.clone())
+        .accessible_name(accessible)
+        .toggled(active)
+        .on_press(on_press);
+    if active { btn.suggested() } else { btn }
+}
+
+fn match_count_label(doc: &Document) -> String {
+    if doc.search.params.query.is_empty() {
+        return String::new();
+    }
+    if doc.search.regex_error.is_some() {
+        return tr!("search-invalid-regex");
+    }
+    let total = doc.search.matches.len();
+    if total == 0 {
+        return tr!("search-no-results");
+    }
+    match doc.search.active_match {
+        Some(idx) => tr!("search-match-of", current = idx + 1, total = total),
+        None => tr!("search-results-count", count = total),
+    }
+}
+
+pub fn build_editor_area(window: &EditorWindow, config: &Config, zoom: f32) -> View<Message> {
+    let Some(doc) = window.active_document() else {
+        return build_empty_view(window.id);
+    };
+    let win_id = window.id;
+    let doc_id = doc.id;
+    let highlights = if doc.search.open {
+        doc.search.matches.clone()
+    } else {
+        Vec::new()
+    };
+    let active_match = if doc.search.open {
+        doc.search.active_match
+    } else {
+        None
+    };
+
+    let editor = code_editor(&doc.handle)
+        .highlighter_rc(Rc::clone(&doc.highlighter) as Rc<dyn SyntaxHighlighter>)
+        .show_line_numbers(config.show_line_numbers)
+        .shade_alternate_lines(config.shade_alternate_lines)
+        .highlight_current_line(config.highlight_current_line)
+        .word_wrap(config.word_wrap)
+        .font_family(config.font_family.clone())
+        .font_size(effective_font_size(config.font_size, zoom))
+        .indent_with_spaces(doc.effective_indent_with_spaces(config.insert_spaces))
+        .tab_width(config.tab_width)
+        .auto_indent(config.auto_indent)
+        .highlights(highlights, active_match)
+        .on_change(move |_| Message::BufferChanged(win_id, doc_id))
+        .on_cursor(move |_| Message::CursorMoved(win_id, doc_id))
+        .accessible_name(tr!("editor-accessible-name"))
+        .key(("editor", doc_id.0))
+        .expand();
+
+    let status = build_status_bar(win_id, doc, config, zoom, window.width);
+    col![editor, status].expand().into()
+}
+
+fn build_empty_view(win_id: WindowId) -> View<Message> {
+    empty_state("text-x-generic-symbolic", tr!("empty-title"))
+        .description(tr!("empty-description"))
+        .action(tr!("action-new-document"), Message::NewTab(win_id))
+        .into()
+}
+
+fn build_status_bar(
+    win_id: WindowId,
+    doc: &Document,
+    config: &Config,
+    zoom: f32,
+    window_width: f32,
+) -> View<Message> {
+    let narrow = window_width < NARROW_STATUS_WIDTH;
+    let (line, col) = doc.handle.cursor_line_col();
+    let position_btn = button(tr!("status-line-col", line = line, col = col))
+        .flat()
+        .small()
+        .on_press(Message::ShowGoToLine(win_id));
+
+    let indent_label = if doc.effective_indent_with_spaces(config.insert_spaces) {
+        tr!("status-spaces", width = config.tab_width)
+    } else {
+        tr!("status-tabs", width = config.tab_width)
+    };
+    let zoom_percent = (zoom * 100.0).round() as u32;
+    let zoom_btn = (zoom_percent != 100).then(|| {
+        button(tr!("status-zoom", percent = zoom_percent))
+            .flat()
+            .small()
+            .on_press(Message::ZoomReset)
+    });
+    let encoding_view = (!narrow).then(|| {
+        label(doc.encoding.label())
+            .font(Font::SMALL)
+            .opacity(DIM)
+            .align(Align::Center, Align::Center)
+    });
+    let line_ending_view = (!narrow).then(|| {
+        label(doc.line_ending_label())
+            .font(Font::SMALL)
+            .opacity(DIM)
+            .align(Align::Center, Align::Center)
+    });
+
+    let separator = empty()
+        .min_size(0.0, 1.0)
+        .background(Paint::Foreground(0.08))
+        .hidden_from_access();
+    let bar = row![
+        position_btn,
+        empty().expand_width(),
+        ..zoom_btn,
+        label(doc.highlighter.syntax_name().to_owned())
+            .font(Font::SMALL)
+            .ellipsize()
+            .opacity(DIM)
+            .align(Align::Center, Align::Center),
+        label(indent_label)
+            .font(Font::SMALL)
+            .opacity(DIM)
+            .align(Align::Center, Align::Center),
+        ..encoding_view,
+        ..line_ending_view,
+    ]
+    .spacing(if narrow { 8.0 } else { 12.0 })
+    .align(Align::Fill, Align::Center)
+    .margin(Insets::x(10.0));
+
+    col![separator, overlay![bar].min_size(0.0, STATUS_BAR_HEIGHT)].into()
+}
+
+pub fn build_go_to_line_dialog(
+    win_id: WindowId,
+    state: &GoToLineState,
+    current_line: usize,
+    total_lines: usize,
+) -> View<Message> {
+    let valid = parse_line_col(&state.input).is_some();
+    let mut input_field = entry(&state.input)
+        .placeholder(tr!("goto-placeholder"))
+        .accessible_name(tr!("goto-placeholder"))
+        .autofocus()
+        .on_input(move |text| Message::GoToLineInput(win_id, text))
+        .align(Align::Fill, Align::Center)
+        .margin(Insets::x(10.0))
+        .key(("goto-entry", win_id.0));
+    if valid {
+        input_field = input_field.on_submit(Message::GoToLineConfirm(win_id));
+    }
+    let field_pill = overlay![input_field]
+        .min_size(0.0, SEARCH_FIELD_HEIGHT)
+        .radius(SEARCH_FIELD_RADIUS)
+        .clip()
+        .background(Paint::Foreground(0.1))
+        .focus_within()
+        .expand_width();
+
+    let content = col![
+        label(tr!("goto-hint", line = current_line, total = total_lines))
+            .wrap()
+            .opacity(DIM),
+        field_pill,
+    ]
+    .spacing(12.0)
+    .margin(Insets::xy(24.0, 12.0));
+
+    form_dialog(tr!("goto-title"), content)
+        .cancel(tr!("action-cancel"), Message::GoToLineDismiss(win_id))
+        .confirm(
+            tr!("action-go"),
+            valid.then_some(Message::GoToLineConfirm(win_id)),
+        )
+        .key(("goto-dialog", win_id.0))
+        .into()
+}
+
+pub fn build_unsaved_close_alert(win_id: WindowId, unsaved_names: &[String]) -> View<Message> {
+    let single = unsaved_names.len() == 1;
+    let body = if single {
+        tr!("alert-save-changes-single", name = &unsaved_names[0])
+    } else {
+        tr!("alert-save-changes-many", count = unsaved_names.len())
+    };
+    let discard_label = if single {
+        tr!("action-discard")
+    } else {
+        tr!("action-discard-all")
+    };
+    let save_label = if single {
+        tr!("action-save")
+    } else {
+        tr!("action-save-all")
+    };
+    alert(tr!("alert-save-changes-title"))
+        .body(body)
+        .answer(
+            tr!("action-cancel"),
+            Answer::Plain,
+            Message::CancelPendingClose(win_id),
+        )
+        .answer(
+            discard_label,
+            Answer::Destructive,
+            Message::DiscardPendingClose(win_id),
+        )
+        .answer(
+            save_label,
+            Answer::Suggested,
+            Message::SavePendingClose(win_id),
+        )
+        .key(("unsaved-alert", win_id.0))
+        .into()
+}
+
+pub fn build_overwrite_alert(win_id: WindowId, confirm: &OverwriteConfirm) -> View<Message> {
+    alert(tr!("alert-overwrite-title"))
+        .body(tr!("alert-overwrite-body", name = &confirm.file_name))
+        .answer(
+            tr!("action-cancel"),
+            Answer::Plain,
+            Message::CancelOverwrite(win_id),
+        )
+        .answer(
+            tr!("action-replace"),
+            Answer::Destructive,
+            Message::ConfirmOverwrite(win_id),
+        )
+        .key(("overwrite-alert", win_id.0))
+        .into()
+}

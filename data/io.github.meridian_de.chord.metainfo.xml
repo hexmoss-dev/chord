@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.meridian_de.chord</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Chord</name>
+  <name xml:lang="uk">Chord</name>
+  <summary>Edit text files</summary>
+  <summary xml:lang="uk">Редагування текстових файлів</summary>
+  <description>
+    <p>Chord is the text editor of the Meridian desktop. It opens files in tabs, highlights syntax across common programming and configuration languages, and preserves each file's encoding and line endings.</p>
+    <p xml:lang="uk">Chord — текстовий редактор робочого столу Meridian. Він відкриває файли у вкладках, підсвічує синтаксис поширених мов програмування та конфігурації й зберігає кодування та закінчення рядків кожного файлу.</p>
+    <ul>
+      <li>Multi-tab editing with modified indicators, unsaved-change prompts, and single-instance file handoff</li>
+      <li xml:lang="uk">Робота у вкладках з індикаторами змін, попередженням про незбережені зміни та передачею файлів наявному вікну</li>
+      <li>Live find and replace with case sensitivity, whole words, and regular expressions, plus jump to line and column</li>
+      <li xml:lang="uk">Пошук і заміна під час введення з урахуванням регістру, цілих слів і регулярних виразів, а також перехід до рядка й стовпчика</li>
+      <li>External disk-change detection with one-click reload and overwrite confirmation</li>
+      <li xml:lang="uk">Виявлення зовнішніх змін на диску з перезавантаженням в один клік і підтвердженням перезапису</li>
+      <li>Customizable monospace font, zoom, line numbers, alternating-line shading, word wrap, and tab settings with automatic tab indentation for Makefiles</li>
+      <li xml:lang="uk">Налаштування моноширинного шрифту, масштабу, номерів рядків, затінення через рядок, перенесення слів і відступів з автоматичною табуляцією для Makefile</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.meridian_de.chord.desktop</launchable>
+  <replaces>
+    <id>io.github.sachesi.chord</id>
+  </replaces>
+  <url type="homepage">https://github.com/meridian-de/chord</url>
+  <url type="bugtracker">https://github.com/meridian-de/chord/issues</url>
+  <url type="vcs-browser">https://github.com/meridian-de/chord</url>
+  <developer id="io.github.meridian_de">
+    <name>sachesi</name>
+    <name xml:lang="uk">sachesi</name>
+  </developer>
+  <branding>
+    <color type="primary" scheme_preference="light">#dce6f4</color>
+    <color type="primary" scheme_preference="dark">#1c4e8a</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>chord</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-13">
+      <description>
+        <p>First release of Chord for the Meridian desktop on meridian-toolkit 0.3.0 with multi-tab editing, syntect syntax highlighting, live find and replace, line and column jump, external disk-change detection, preferences, and English and Ukrainian localization.</p>
+        <p xml:lang="uk">Перший випуск Chord для робочого столу Meridian на базі meridian-toolkit 0.3.0 із вкладками, підсвічуванням синтаксису через syntect, пошуком і заміною на льоту, переходом до рядка й стовпчика, виявленням змін на диску, параметрами та англійською й українською локалізацією.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -1,54 +1,79 @@
-mod application;
+//! Chord: text editor of the Meridian desktop.
+
+mod app;
 mod config;
 mod document;
-mod font;
+mod i18n;
 mod preferences;
-mod view;
-mod window;
-
-use gio::prelude::*;
-
-fn main() -> glib::ExitCode {
-    // SAFETY: the first thing the program does; no thread has been started.
-    unsafe { gettextrs::setlocale(gettextrs::LocaleCategory::LcAll, "") };
-    gettextrs::bindtextdomain(config::GETTEXT_PACKAGE, config::LOCALEDIR).ok();
-    gettextrs::bind_textdomain_codeset(config::GETTEXT_PACKAGE, "UTF-8").ok();
-    gettextrs::textdomain(config::GETTEXT_PACKAGE).ok();
-
-    gio::resources_register_include!("chord.gresource").expect("the resources are built in");
-    glib::set_application_name("Chord");
-    application::ChordApplication::new().run()
-}
-
-/// `template` with each `%s` in it replaced by the next of `values`. Translated
-/// messages hold their values this way; one pass, so a value holding `%s` stays whole.
-pub fn fill(template: &str, values: &[&str]) -> String {
-    let mut filled = String::with_capacity(template.len());
-    let mut values = values.iter();
-    let mut rest = template;
-    while let Some(at) = rest.find("%s") {
-        filled.push_str(&rest[..at]);
-        filled.push_str(values.next().copied().unwrap_or_default());
-        rest = &rest[at + 2..];
-    }
-    filled.push_str(rest);
-    filled
-}
+mod search;
+mod syntax;
+mod views;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod ui_tests;
 
-    #[test]
-    fn values_fill_the_placeholders_in_order() {
-        assert_eq!(fill("Ln %s, Col %s", &["3", "14"]), "Ln 3, Col 14");
+use std::process::ExitCode;
+
+use meridian_toolkit::prelude::*;
+
+use crate::{
+    app::{ChordApp, Message},
+    config::{APP_ID, Config, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, VERSION},
+};
+
+fn main() -> ExitCode {
+    if std::env::args().skip(1).any(|arg| arg == "--version") {
+        println!("chord {VERSION}");
+        return ExitCode::SUCCESS;
     }
 
-    #[test]
-    fn a_value_holding_a_placeholder_is_not_filled_again() {
-        assert_eq!(
-            fill("Could not open “%s”: %s", &["100%s.txt", "denied"]),
-            "Could not open “100%s.txt”: denied"
-        );
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing_subscriber::filter::LevelFilter::WARN.into())
+                .from_env_lossy(),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let translators = tr!("translator-credits");
+    let translators = if translators == "translator-credits" {
+        String::new()
+    } else {
+        translators
+    };
+    let about = About::default()
+        .icon(APP_ID)
+        .name(tr!("app-name"))
+        .version(VERSION)
+        .developer("sachesi")
+        .website("https://github.com/meridian-de/chord")
+        .issues("https://github.com/meridian-de/chord/issues")
+        .license("GPL-3.0-or-later")
+        .copyright("© sachesi")
+        .comments(tr!("about-summary"))
+        .translators(translators);
+
+    let config = Config::load();
+    let new_window = std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--new-window" || arg == "-w");
+
+    let mut program = Program::new(APP_ID)
+        .name(tr!("app-name"))
+        .size(config.window_width, config.window_height)
+        .min_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+        .maximized(config.window_maximized)
+        .about(about)
+        .on_open(|targets| {
+            if targets.is_empty() {
+                Vec::new()
+            } else {
+                vec![Message::OpenTargets(targets.to_vec())]
+            }
+        });
+    if new_window {
+        program = program.multi_instance();
     }
+    program.run(move |sender| ChordApp::new(sender, config, true))
 }
