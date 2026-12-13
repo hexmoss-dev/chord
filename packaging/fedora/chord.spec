@@ -1,92 +1,106 @@
-%define _debugsource_template %{nil}
-%define debug_package %{nil}
-
-%global app_id io.github.sachesi.chord
+%global app_id io.github.meridian_de.chord
 
 Name:           chord
-# The release workflow and Copr set Version to the tag they build.
+# The release workflow sets Version to the tag it builds.
 Version:        0.1.0
 Release:        1%{?dist}
-Summary:        Text editor built with GTK 4, libadwaita and GtkSourceView
+Summary:        Edit text files
 
-License:        GPL-3.0-or-later
-URL:            https://github.com/sachesi/chord
+# Own crate: GPL-3.0-or-later.
+# Statically linked dependency breakdown is installed in LICENSE.dependencies.
+License:        (0BSD OR Apache-2.0 OR MIT) AND Apache-2.0 AND (Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT) AND (Apache-2.0 OR GPL-2.0-only) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND BSD-2-Clause AND BSD-3-Clause AND GPL-3.0-or-later AND ISC AND MIT AND (MIT OR Unlicense) AND Unicode-3.0 AND Zlib
+URL:            https://github.com/meridian-de/chord
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
-# The crates the build needs, from the release, so that it runs without a network.
+# Offline vendored crate sources produced for each tagged release.
 Source1:        %{url}/releases/download/v%{version}/%{name}-%{version}-vendor.tar.xz
 
-BuildRequires:  cargo
-BuildRequires:  rust >= 1.92
-BuildRequires:  gcc
-BuildRequires:  blueprint-compiler
-BuildRequires:  desktop-file-utils
-BuildRequires:  gettext
-BuildRequires:  appstream
-BuildRequires:  pkgconfig(gtk4) >= 4.22
-BuildRequires:  pkgconfig(libadwaita-1) >= 1.9
-BuildRequires:  pkgconfig(gtksourceview-5)
-BuildRequires:  pkgconfig(glib-2.0) >= 2.80
+# Matches the architectures supported by the meridian runtime packages.
+ExclusiveArch:  x86_64 aarch64 riscv64
 
-Requires:       gtk4%{?_isa} >= 4.22
-Requires:       libadwaita%{?_isa} >= 1.9
-Requires:       gtksourceview5%{?_isa}
+BuildRequires:  appstream
+BuildRequires:  cargo-rpm-macros >= 24
+BuildRequires:  desktop-file-utils
+BuildRequires:  gcc
+BuildRequires:  rust >= 1.92
+BuildRequires:  pkgconfig(fontconfig)
+BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconfig(xkbcommon)
+
+# Chord runs in a meridian session with Vulkan rendering fallback.
+Requires:       meridian
+Requires:       vulkan-loader%{?_isa}
 Requires:       hicolor-icon-theme
 
 %description
-Chord is a text editor built with GTK 4, libadwaita and
-GtkSourceView: tabs, syntax colouring, find and replace as you type, going to a
-line and column, and a warning when a file changes on disk while it is open.
+Chord is the text editor of the Meridian desktop, written in Rust. It opens
+files in tabs, highlights syntax across common programming and configuration
+languages, and keeps each file's UTF-8 encoding and line endings intact.
+
+Chord includes live find and replace with regular expressions, jump to line and
+column, external disk-change alerts with one-click reload and overwrite
+confirmation, customizable monospace fonts and zoom, alternating-line shading,
+and automatic tab indentation for Makefiles.
 
 %prep
 %autosetup -n %{name}-%{version} -b 1
+%cargo_prep -v vendor
+# Upstream crates occasionally ship executable source files whose #![...]
+# attributes trip brp-mangle-shebangs when copied into debugsource.
+find vendor -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' \) -perm /111 -exec chmod -x {} +
 
 %build
-export CARGO_HOME="$PWD/.cargo-home"
-export RUSTFLAGS="%{?build_rustflags}"
-export CHORD_LOCALEDIR="%{_datadir}/locale"
-%if 0%{?_cargo_target_dir:1}
-export CARGO_TARGET_DIR="%{_cargo_target_dir}"
-%endif
-cargo build --release --offline --locked
+# Limit concurrent thin-LTO debuginfo=2 rustc links to fit builder memory.
+# Export RPM_BUILD_NCPUS explicitly because RPM 6 expands %%{_smp_mflags} to it.
+%constrain_build -m 8192
+export RPM_BUILD_NCPUS="%{_smp_build_ncpus}"
+%{cargo_build}
+
+%cargo_license_summary
+%{cargo_license} > LICENSE.dependencies
+%cargo_vendor_manifest
+chmod 0644 LICENSE.dependencies cargo-vendor.txt
 
 %install
-%if 0%{?_cargo_target_dir:1}
-target="%{_cargo_target_dir}/release"
-%else
-target="target/release"
-%endif
-install -Dpm 0755 "$target/chord" %{buildroot}%{_bindir}/chord
+install -Dpm 0755 target/rpm/chord %{buildroot}%{_bindir}/chord
 
-install -d %{buildroot}%{_datadir}/applications %{buildroot}%{_metainfodir}
-msgfmt --desktop --template=data/%{app_id}.desktop -d po \
-  -o %{buildroot}%{_datadir}/applications/%{app_id}.desktop
-msgfmt --xml --template=data/%{app_id}.metainfo.xml -d po \
-  -o %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
-install -Dpm 0644 data/%{app_id}.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/%{app_id}.gschema.xml
+install -Dpm 0644 data/%{app_id}.desktop \
+  %{buildroot}%{_datadir}/applications/%{app_id}.desktop
+install -Dpm 0644 data/%{app_id}.metainfo.xml \
+  %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 install -Dpm 0644 data/icons/hicolor/scalable/apps/%{app_id}.svg \
   %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 install -Dpm 0644 data/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg \
   %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
-for lang in $(cat po/LINGUAS); do
-  install -d %{buildroot}%{_datadir}/locale/$lang/LC_MESSAGES
-  msgfmt -o %{buildroot}%{_datadir}/locale/$lang/LC_MESSAGES/%{name}.mo po/$lang.po
+# English strings are compiled in; tag runtime Fluent catalogs with %%lang.
+: > %{name}.lang
+for catalog in locale/*/chord.ftl; do
+  lang=$(basename "$(dirname "$catalog")")
+  [ "$lang" = "en-US" ] && continue
+  install -Dpm 0644 "$catalog" "%{buildroot}%{_datadir}/locale/${lang}/chord.ftl"
+  echo "%%lang(${lang}) %{_datadir}/locale/${lang}/chord.ftl" >> %{name}.lang
 done
-%find_lang %{name}
+sort -u -o %{name}.lang %{name}.lang
+# Clear inherited setgid or default ACL bits on staged directories.
+find %{buildroot} -type d -exec chmod 00755 {} +
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
-appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
+appstreamcli validate --no-net --pedantic %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 test -x %{buildroot}%{_bindir}/chord
 
 %files -f %{name}.lang
 %license LICENSE
+%license LICENSE.dependencies
+%license cargo-vendor.txt
 %doc README.md
 %{_bindir}/chord
 %{_datadir}/applications/%{app_id}.desktop
 %{_metainfodir}/%{app_id}.metainfo.xml
-%{_datadir}/glib-2.0/schemas/%{app_id}.gschema.xml
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
+- Switch application ID to io.github.meridian_de.chord
+- Build with cargo-rpm-macros against Meridian 0.3.0 crates, syntect, and Fluent catalogs
