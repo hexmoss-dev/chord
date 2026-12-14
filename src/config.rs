@@ -89,9 +89,10 @@ impl Config {
             .join("config.toml")
     }
 
-    pub fn sanitized(mut self) -> Self {
+    pub fn sanitize_in_place(&mut self) {
         self.font_family = self
             .font_family
+            .take()
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty());
         self.font_size = if self.font_size.is_finite() {
@@ -102,6 +103,10 @@ impl Config {
         self.tab_width = self.tab_width.clamp(MIN_TAB_WIDTH, MAX_TAB_WIDTH);
         self.window_width = self.window_width.max(MIN_WINDOW_WIDTH);
         self.window_height = self.window_height.max(MIN_WINDOW_HEIGHT);
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        self.sanitize_in_place();
         self
     }
 

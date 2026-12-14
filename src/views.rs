@@ -1,28 +1,55 @@
 //! Declarative view builders for the tab bar, search bar, editor surface,
 //! status bar, and modal confirmation dialogs.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
-use meridian_toolkit::{paint, prelude::*, style::DIM};
+use meridian_toolkit::{
+    paint,
+    prelude::*,
+    style::{self, DIM},
+};
 
 use crate::{
     app::{EditorWindow, GoToLineState, Message, OverwriteConfirm, WindowId},
     config::{Config, effective_font_size},
-    document::{DiskNotice, Document, parse_line_col},
+    document::{DiskNotice, Document, parse_line_col, path_from_uri},
     tr,
 };
 
 const SEARCH_FIELD_HEIGHT: f32 = 34.0;
 const SEARCH_FIELD_RADIUS: f32 = 10.0;
 const STATUS_BAR_HEIGHT: f32 = 28.0;
-const NARROW_SEARCH_WIDTH: f32 = 600.0;
-const NARROW_STATUS_WIDTH: f32 = 520.0;
+pub const NARROW_SEARCH_WIDTH: f32 = 600.0;
+pub const NARROW_STATUS_WIDTH: f32 = 520.0;
 const TOGGLE_PILL_MIN_WIDTH: f32 = 38.0;
+const DROP_HALO_INSET: f32 = 8.0;
+const DROP_HALO_EDGE_RADIUS: f32 = 10.0;
 
-pub fn build_pinned_header(window: &EditorWindow) -> Option<View<Message>> {
+pub fn build_drop_halo(cx: &Context) -> View<Message> {
+    let state = cx.window_state();
+    let halo = empty()
+        .expand()
+        .background(paint::ACCENT_SOFT)
+        .border(2.0, paint::ACCENT)
+        .margin(Insets::all(DROP_HALO_INSET))
+        .fade_transition(Spring::QUICK)
+        .hidden_from_access()
+        .key("drop-halo");
+    if state.fullscreen || state.maximized {
+        halo.radius(DROP_HALO_EDGE_RADIUS)
+    } else {
+        halo.radius_within(style::WINDOW_RADIUS, DROP_HALO_INSET)
+    }
+}
+
+pub fn build_pinned_header(
+    window: &EditorWindow,
+    taking_tab: bool,
+    dragged_tab: Option<usize>,
+) -> Option<View<Message>> {
     let mut rows: Vec<View<Message>> = Vec::new();
-    if window.tabs.len() > 1 {
-        rows.push(build_tab_bar(window));
+    if window.tabs.len() > 1 || taking_tab {
+        rows.push(build_tab_bar(window, dragged_tab));
     }
     if let Some(doc) = window.active_document() {
         if let Some(notice) = doc.notice {
@@ -38,10 +65,50 @@ pub fn build_pinned_header(window: &EditorWindow) -> Option<View<Message>> {
     Some(column(rows).spacing(4.0).into())
 }
 
-fn build_tab_bar(window: &EditorWindow) -> View<Message> {
+fn build_tab_bar(window: &EditorWindow, dragged_tab: Option<usize>) -> View<Message> {
     let win_id = window.id;
     let tab_count = window.tabs.len();
-    let tab_entries: Vec<TabItem<Message>> = window
+    let active = window.active_tab;
+    let mut bar = tab_bar_items(
+        build_tab_items(window),
+        active,
+        move |idx| Message::SelectTab(win_id, idx),
+        move |idx| Message::RequestCloseTab(win_id, idx),
+    )
+    .on_new_tab(Message::NewTab(win_id))
+    .on_move(
+        move |idx, phase| Message::DragTab(win_id, idx, phase),
+        move |idx| Message::TabOver(win_id, idx),
+    )
+    .dragged(dragged_tab)
+    .on_detach(|_| Message::DetachTab)
+    .tab_menu(move |idx| tab_context_menu(win_id, tab_count, idx));
+    if tab_count > 1 {
+        bar = bar.on_wheel(move |dx, dy| {
+            let step = if dy == 0.0 { dx } else { dy };
+            let next = if step > 0.0 {
+                (active + 1) % tab_count
+            } else if step < 0.0 {
+                (active + tab_count - 1) % tab_count
+            } else {
+                active
+            };
+            Message::SelectTab(win_id, next)
+        });
+    }
+    // TabBar already reserves 8 px on the left for tab shadow room.
+    bar.margin(Insets {
+        top: 0.0,
+        right: 8.0,
+        bottom: 4.0,
+        left: 0.0,
+    })
+    .key(("tab-bar", win_id.0))
+    .into()
+}
+
+fn build_tab_items(window: &EditorWindow) -> Vec<TabItem<Message>> {
+    window
         .tabs
         .iter()
         .map(|doc| {
@@ -58,36 +125,25 @@ fn build_tab_bar(window: &EditorWindow) -> View<Message> {
             }
             tab
         })
-        .collect();
+        .collect()
+}
 
-    tab_bar_items(
-        tab_entries,
-        window.active_tab,
-        move |idx| Message::SelectTab(win_id, idx),
-        move |idx| Message::RequestCloseTab(win_id, idx),
-    )
-    .auto_hide(true)
-    .on_new_tab(Message::NewTab(win_id))
-    .tab_menu(move |idx| {
-        let mut actions = vec![MenuItem::new(
-            tr!("action-close-tab"),
-            Message::RequestCloseTab(win_id, idx),
-        )];
-        if tab_count > 1 {
-            actions.push(MenuItem::new(
-                tr!("action-close-others"),
-                Message::RequestCloseOtherTabs(win_id, idx),
-            ));
-            actions.push(MenuItem::new(
-                tr!("action-move-to-new-window"),
-                Message::MoveTabToNewWindow(win_id, idx),
-            ));
-        }
-        vec![actions]
-    })
-    .margin(Insets::xy(8.0, 2.0))
-    .key(("tab-bar", win_id.0))
-    .into()
+fn tab_context_menu(win_id: WindowId, tab_count: usize, idx: usize) -> Vec<Vec<MenuItem<Message>>> {
+    let mut actions = vec![MenuItem::new(
+        tr!("action-close-tab"),
+        Message::RequestCloseTab(win_id, idx),
+    )];
+    if tab_count > 1 {
+        actions.push(MenuItem::new(
+            tr!("action-close-others"),
+            Message::RequestCloseOtherTabs(win_id, idx),
+        ));
+        actions.push(MenuItem::new(
+            tr!("action-move-to-new-window"),
+            Message::MoveTabToNewWindow(win_id, idx),
+        ));
+    }
+    vec![actions]
 }
 
 fn build_notice_banner(win_id: WindowId, notice: DiskNotice) -> View<Message> {
@@ -325,18 +381,9 @@ pub fn build_editor_area(window: &EditorWindow, config: &Config, zoom: f32) -> V
     };
     let win_id = window.id;
     let doc_id = doc.id;
-    let highlights = if doc.search.open {
-        doc.search.matches.clone()
-    } else {
-        Vec::new()
-    };
-    let active_match = if doc.search.open {
-        doc.search.active_match
-    } else {
-        None
-    };
+    let (highlights, active_match) = doc.visible_search_highlights();
 
-    let editor = code_editor(&doc.handle)
+    let mut editor = code_editor(&doc.handle)
         .highlighter_rc(Rc::clone(&doc.highlighter) as Rc<dyn SyntaxHighlighter>)
         .show_line_numbers(config.show_line_numbers)
         .shade_alternate_lines(config.shade_alternate_lines)
@@ -349,19 +396,45 @@ pub fn build_editor_area(window: &EditorWindow, config: &Config, zoom: f32) -> V
         .auto_indent(config.auto_indent)
         .highlights(highlights, active_match)
         .on_change(move |_| Message::BufferChanged(win_id, doc_id))
-        .on_cursor(move |_| Message::CursorMoved(win_id, doc_id))
+        .on_cursor(move |_| Message::CursorMoved(win_id, doc_id));
+    if doc.uses_windowed_highlights() {
+        editor = editor.on_scroll(move |_, _| Message::ViewportScrolled(win_id, doc_id));
+    }
+    let editor = editor
         .accessible_name(tr!("editor-accessible-name"))
+        .on_drop(move |event| handle_file_drop(win_id, event))
         .key(("editor", doc_id.0))
         .expand();
 
     let status = build_status_bar(win_id, doc, config, zoom, window.width);
-    col![editor, status].expand().into()
+    col![editor, status]
+        .expand()
+        .on_drop(move |event| handle_file_drop(win_id, event))
+        .into()
+}
+
+fn handle_file_drop(win_id: WindowId, event: DropEvent) -> Option<Message> {
+    match event.phase {
+        DropPhase::Over => {
+            (event.carried == DragData::Files).then_some(Message::FileDropHover(win_id, true))
+        }
+        DropPhase::Dropped(DropData::Files(uris)) => {
+            let paths: Vec<PathBuf> = uris.iter().filter_map(|uri| path_from_uri(uri)).collect();
+            if paths.is_empty() {
+                Some(Message::FileDropHover(win_id, false))
+            } else {
+                Some(Message::FilesDropped(win_id, paths))
+            }
+        }
+        DropPhase::Left | DropPhase::Dropped(_) => Some(Message::FileDropHover(win_id, false)),
+    }
 }
 
 fn build_empty_view(win_id: WindowId) -> View<Message> {
     empty_state("text-x-generic-symbolic", tr!("empty-title"))
         .description(tr!("empty-description"))
         .action(tr!("action-new-document"), Message::NewTab(win_id))
+        .on_drop(move |event| handle_file_drop(win_id, event))
         .into()
 }
 
@@ -406,7 +479,7 @@ fn build_status_bar(
 
     let separator = empty()
         .min_size(0.0, 1.0)
-        .background(Paint::Foreground(0.08))
+        .background(Paint::Foreground(style::LINE))
         .hidden_from_access();
     let bar = row![
         position_btn,

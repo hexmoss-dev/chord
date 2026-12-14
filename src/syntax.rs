@@ -14,15 +14,18 @@ use syntect::{
         Color as SyntectColor, FontStyle, HighlightIterator, HighlightState, Highlighter,
         Style as SyntectStyle, Theme, ThemeSet,
     },
-    parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
+    parsing::{ParseState, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet},
 };
 
 const CHECKPOINT_STRIDE: usize = 16;
+const MAX_HIGHLIGHT_LINE_BYTES: usize = 16 * 1024;
 const DARK_THEME: &str = "base16-ocean.dark";
 const LIGHT_THEME: &str = "InspiredGitHub";
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static THEME_SET: OnceLock<ThemeSet> = OnceLock::new();
+static DARK_HIGHLIGHTER: OnceLock<Highlighter<'static>> = OnceLock::new();
+static LIGHT_HIGHLIGHTER: OnceLock<Highlighter<'static>> = OnceLock::new();
 
 fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
@@ -40,6 +43,15 @@ fn theme_for(dark_mode: bool) -> &'static Theme {
         .get(preferred)
         .or_else(|| themes.themes.values().next())
         .expect("syntect bundles default themes")
+}
+
+fn highlighter_for(dark_mode: bool) -> &'static Highlighter<'static> {
+    let slot = if dark_mode {
+        &DARK_HIGHLIGHTER
+    } else {
+        &LIGHT_HIGHLIGHTER
+    };
+    slot.get_or_init(|| Highlighter::new(theme_for(dark_mode)))
 }
 
 /// Reports whether `path` names a Makefile whose recipes require real tab characters.
@@ -95,16 +107,113 @@ pub fn detect_syntax_name(path: Option<&Path>, first_line: Option<&str>) -> &'st
     detect_syntax(path, first_line).name.as_str()
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct LineCheckpoint {
     parse: ParseState,
-    highlight: HighlightState,
+    scope: ScopeStack,
 }
 
 struct HighlightCtx<'a> {
     syntaxes: &'a SyntaxSet,
     highlighter: &'a Highlighter<'a>,
     default_fg: Option<SyntectColor>,
+}
+
+struct PrevWindow<'a> {
+    start: usize,
+    spans: &'a [Vec<CodeSpan>],
+    states: &'a [LineCheckpoint],
+}
+
+impl PrevWindow<'_> {
+    fn end(&self) -> usize {
+        self.start + self.spans.len()
+    }
+
+    fn covers(&self, range: &Range<usize>) -> bool {
+        range.start >= self.start && range.end <= self.end()
+    }
+
+    fn slice(&self, range: &Range<usize>) -> &[Vec<CodeSpan>] {
+        &self.spans[(range.start - self.start)..(range.end - self.start)]
+    }
+
+    fn states_slice(&self, range: &Range<usize>) -> &[LineCheckpoint] {
+        &self.states[(range.start - self.start)..(range.end - self.start)]
+    }
+
+    fn state_after(&self, line: usize) -> Option<&LineCheckpoint> {
+        let rel = line.checked_sub(self.start)?;
+        self.states.get(rel)
+    }
+}
+
+struct LineStepper<'a> {
+    line_buf: String,
+    state: LineCheckpoint,
+    hl_state: Option<HighlightState>,
+    ctx: &'a HighlightCtx<'a>,
+}
+
+impl<'a> LineStepper<'a> {
+    fn new(initial: LineCheckpoint, ctx: &'a HighlightCtx<'a>) -> Self {
+        Self {
+            line_buf: String::new(),
+            state: initial,
+            hl_state: None,
+            ctx,
+        }
+    }
+
+    fn step(&mut self, line_text: &str, collect: bool, out_spans: &mut Vec<Vec<CodeSpan>>) {
+        if collect {
+            let hl = self.hl_state.get_or_insert_with(|| {
+                HighlightState::new(self.ctx.highlighter, self.state.scope.clone())
+            });
+            out_spans.push(highlight_visible_line(
+                line_text,
+                &mut self.line_buf,
+                self.ctx,
+                &mut self.state.parse,
+                hl,
+            ));
+        } else {
+            advance_scope_only(
+                line_text,
+                &mut self.line_buf,
+                self.ctx.syntaxes,
+                &mut self.state,
+            );
+        }
+    }
+
+    fn sync_scope(&mut self) {
+        if let Some(hl) = &self.hl_state {
+            self.state.scope.clone_from(&hl.path);
+        }
+    }
+
+    fn into_checkpoint(mut self) -> LineCheckpoint {
+        if let Some(hl) = self.hl_state {
+            self.state.scope = hl.path;
+        }
+        self.state
+    }
+}
+
+struct EditScanSpec<'a> {
+    start_line: usize,
+    initial_state: LineCheckpoint,
+    collect_from: usize,
+    visible: &'a Range<usize>,
+    last_dirty_vis: usize,
+    prev: &'a PrevWindow<'a>,
+}
+
+enum EditScan {
+    ConvergedWindowComplete,
+    ConvergedBeforeVisible,
+    Diverged(LineCheckpoint),
 }
 
 #[derive(Default)]
@@ -116,6 +225,7 @@ struct HighlightCacheState {
     checkpoints: Vec<LineCheckpoint>,
     window_start: usize,
     window_spans: Vec<Vec<CodeSpan>>,
+    window_states: Vec<LineCheckpoint>,
     end_state: Option<(usize, LineCheckpoint)>,
     #[cfg(test)]
     parsed_lines: usize,
@@ -130,18 +240,15 @@ impl HighlightCacheState {
         self.checkpoints.clear();
         self.window_start = 0;
         self.window_spans.clear();
+        self.window_states.clear();
         self.end_state = None;
     }
 
-    fn ensure_root_checkpoint(
-        &mut self,
-        syntax: &'static SyntaxReference,
-        highlighter: &Highlighter<'_>,
-    ) {
+    fn ensure_root_checkpoint(&mut self, syntax: &'static SyntaxReference) {
         if self.checkpoints.is_empty() {
             self.checkpoints.push(LineCheckpoint {
                 parse: ParseState::new(syntax),
-                highlight: HighlightState::new(highlighter, ScopeStack::new()),
+                scope: ScopeStack::new(),
             });
         }
     }
@@ -156,80 +263,142 @@ impl HighlightCacheState {
         shared
     }
 
-    fn rewind_for_edit(
-        &mut self,
+    fn dirty_bounds(
+        &self,
+        buffer: &CodeBuffer,
         dirty_from: usize,
-        start_visible: usize,
-        syntax: &'static SyntaxReference,
-        highlighter: &Highlighter<'_>,
-    ) -> usize {
-        let keep = (dirty_from / CHECKPOINT_STRIDE) + 1;
-        self.checkpoints.truncate(keep);
-        self.ensure_root_checkpoint(syntax, highlighter);
-        let resume_line = (self.checkpoints.len() - 1) * CHECKPOINT_STRIDE;
-        resume_line.min(start_visible) / CHECKPOINT_STRIDE
+        visible_end: usize,
+    ) -> (usize, Option<usize>) {
+        let mut last_dirty_vis = dirty_from;
+        let vis_limit = self.line_versions.len().min(visible_end);
+        for idx in (dirty_from + 1)..vis_limit {
+            if buffer.line_version(idx).unwrap_or(0) != self.line_versions[idx] {
+                last_dirty_vis = idx;
+            }
+        }
+        let first_dirty_after = (visible_end..self.line_versions.len())
+            .find(|&idx| buffer.line_version(idx).unwrap_or(0) != self.line_versions[idx]);
+        (last_dirty_vis, first_dirty_after)
     }
 
-    fn downstream_spans_changed(
-        &self,
-        dirty_from: usize,
-        prev_start: usize,
-        prev_spans: &[Vec<CodeSpan>],
-    ) -> bool {
-        let prev_end = prev_start + prev_spans.len();
+    fn truncate_from(&mut self, line: usize) {
+        self.line_versions.truncate(line);
+        let keep = (line / CHECKPOINT_STRIDE) + 1;
+        self.checkpoints.truncate(keep);
+        if self.end_state.as_ref().is_some_and(|(end, _)| *end > line) {
+            self.end_state = None;
+        }
+    }
+
+    fn record_line_version(&mut self, idx: usize, version: u64) {
+        if idx < self.line_versions.len() {
+            self.line_versions[idx] = version;
+        } else if idx == self.line_versions.len() {
+            self.line_versions.push(version);
+        }
+    }
+
+    fn downstream_spans_changed(&self, dirty_from: usize, prev: &PrevWindow<'_>) -> bool {
         let cur_end = self.window_start + self.window_spans.len();
-        let overlap_start = (dirty_from + 1).max(self.window_start).max(prev_start);
-        let overlap_end = cur_end.min(prev_end);
+        let overlap_start = (dirty_from + 1).max(self.window_start).max(prev.start);
+        let overlap_end = cur_end.min(prev.end());
         for idx in overlap_start..overlap_end {
-            if self.window_spans[idx - self.window_start] != prev_spans[idx - prev_start] {
+            if self.window_spans[idx - self.window_start] != prev.spans[idx - prev.start] {
                 return true;
             }
         }
         false
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal range scanner collecting both spans and per-line states"
+    )]
     fn parse_range(
         &mut self,
         buffer: &CodeBuffer,
         lines: Range<usize>,
         collect_from: usize,
-        state: &mut LineCheckpoint,
+        state: LineCheckpoint,
         ctx: &HighlightCtx<'_>,
         out_spans: &mut Vec<Vec<CodeSpan>>,
-    ) {
-        let mut line_buf = String::new();
+        out_states: &mut Vec<LineCheckpoint>,
+    ) -> LineCheckpoint {
+        let mut stepper = LineStepper::new(state, ctx);
         for idx in lines {
             let line_text = buffer.line(idx).unwrap_or("");
-            let spans = highlight_step(
-                line_text,
-                &mut line_buf,
-                ctx.syntaxes,
-                ctx.highlighter,
-                &mut state.parse,
-                &mut state.highlight,
-                ctx.default_fg,
-                idx >= collect_from,
-            );
+            let collect = idx >= collect_from;
+            stepper.step(line_text, collect, out_spans);
             #[cfg(test)]
             {
                 self.parsed_lines += 1;
             }
+            self.record_line_version(idx, buffer.line_version(idx).unwrap_or(0));
             let next_line = idx + 1;
-            if next_line.is_multiple_of(CHECKPOINT_STRIDE) {
-                self.store_checkpoint(
-                    next_line / CHECKPOINT_STRIDE,
-                    &state.parse,
-                    &state.highlight,
-                );
-            }
-            if idx >= self.line_versions.len() {
-                self.line_versions
-                    .push(buffer.line_version(idx).unwrap_or(0));
-            }
-            if idx >= collect_from {
-                out_spans.push(spans);
+            let need_cp = next_line.is_multiple_of(CHECKPOINT_STRIDE);
+            if collect || need_cp {
+                stepper.sync_scope();
+                if collect {
+                    out_states.push(stepper.state.clone());
+                }
+                if need_cp {
+                    self.store_checkpoint(next_line / CHECKPOINT_STRIDE, &stepper.state);
+                }
             }
         }
+        stepper.into_checkpoint()
+    }
+
+    fn scan_edit_until_converged(
+        &mut self,
+        buffer: &CodeBuffer,
+        spec: &EditScanSpec<'_>,
+        ctx: &HighlightCtx<'_>,
+        out_spans: &mut Vec<Vec<CodeSpan>>,
+        out_states: &mut Vec<LineCheckpoint>,
+    ) -> EditScan {
+        let mut stepper = LineStepper::new(spec.initial_state.clone(), ctx);
+        for idx in spec.start_line..spec.visible.end {
+            let line_text = buffer.line(idx).unwrap_or("");
+            let collect = idx >= spec.collect_from;
+            stepper.step(line_text, collect, out_spans);
+            #[cfg(test)]
+            {
+                self.parsed_lines += 1;
+            }
+            self.record_line_version(idx, buffer.line_version(idx).unwrap_or(0));
+            let next_line = idx + 1;
+            let at_cp = next_line.is_multiple_of(CHECKPOINT_STRIDE);
+            if collect || at_cp {
+                stepper.sync_scope();
+                if collect {
+                    out_states.push(stepper.state.clone());
+                }
+            }
+            if at_cp {
+                let slot = next_line / CHECKPOINT_STRIDE;
+                if next_line > spec.last_dirty_vis
+                    && self.checkpoints.get(slot) == Some(&stepper.state)
+                {
+                    if let Some(outcome) =
+                        finish_converged(next_line, spec.visible, spec.prev, out_spans, out_states)
+                    {
+                        return outcome;
+                    }
+                } else {
+                    self.store_checkpoint(slot, &stepper.state);
+                }
+            }
+            if collect
+                && idx >= spec.last_dirty_vis
+                && spec.prev.state_after(idx) == Some(&stepper.state)
+                && let Some(outcome) =
+                    finish_converged(next_line, spec.visible, spec.prev, out_spans, out_states)
+            {
+                return outcome;
+            }
+        }
+        EditScan::Diverged(stepper.into_checkpoint())
     }
 
     fn advance_window(
@@ -240,19 +409,44 @@ impl HighlightCacheState {
         ctx: &HighlightCtx<'_>,
     ) {
         let anchor_line = anchor_idx * CHECKPOINT_STRIDE;
-        let mut state = self.checkpoints[anchor_idx].clone();
-        let mut spans = Vec::with_capacity(visible.end.saturating_sub(visible.start));
-        self.parse_range(
+        let state = self.checkpoints[anchor_idx].clone();
+        let cap = visible.end.saturating_sub(visible.start);
+        let mut spans = Vec::with_capacity(cap);
+        let mut states = Vec::with_capacity(cap);
+        let end = self.parse_range(
             buffer,
             anchor_line..visible.end,
             visible.start,
-            &mut state,
+            state,
             ctx,
             &mut spans,
+            &mut states,
         );
         self.window_start = visible.start;
         self.window_spans = spans;
-        self.end_state = Some((visible.end, state));
+        self.window_states = states;
+        self.end_state = Some((visible.end, end));
+    }
+
+    fn rehighlight_theme(
+        &mut self,
+        buffer: &CodeBuffer,
+        visible: Range<usize>,
+        ctx: &HighlightCtx<'_>,
+    ) {
+        self.window_spans.clear();
+        self.window_states.clear();
+        self.end_state = None;
+        let anchor_idx = (visible.start / CHECKPOINT_STRIDE).min(self.checkpoints.len() - 1);
+        self.advance_window(buffer, anchor_idx, visible, ctx);
+    }
+
+    fn is_clean_for(&self, buffer_version: u64, dark_mode: bool, visible: &Range<usize>) -> bool {
+        !self.checkpoints.is_empty()
+            && self.dark_mode == dark_mode
+            && self.buffer_version == buffer_version
+            && visible.start >= self.window_start
+            && visible.end <= self.window_start + self.window_spans.len()
     }
 
     fn scroll_window(
@@ -266,68 +460,97 @@ impl HighlightCacheState {
         if visible.start >= prev_start && visible.end <= prev_end {
             return;
         }
-        if visible.start >= prev_start
-            && visible.start <= prev_end
-            && visible.end > prev_end
-            && let Some((_, mut state)) = self.end_state.take_if(|(line, _)| *line == prev_end)
+        if self.scroll_forward_overlap(buffer, &visible, prev_start, prev_end, ctx)
+            || self.scroll_backward_overlap(buffer, &visible, prev_start, prev_end, ctx)
         {
-            let mut spans = std::mem::take(&mut self.window_spans);
-            spans.drain(..(visible.start - prev_start));
-            spans.reserve(visible.end - prev_end);
-            self.parse_range(
-                buffer,
-                prev_end..visible.end,
-                prev_end,
-                &mut state,
-                ctx,
-                &mut spans,
-            );
-            self.window_start = visible.start;
-            self.window_spans = spans;
-            self.end_state = Some((visible.end, state));
-            return;
-        }
-        if visible.start < prev_start && visible.end > prev_start && visible.end <= prev_end {
-            let anchor_idx = (visible.start / CHECKPOINT_STRIDE).min(self.checkpoints.len() - 1);
-            let anchor_line = anchor_idx * CHECKPOINT_STRIDE;
-            let mut state = self.checkpoints[anchor_idx].clone();
-            let mut spans = Vec::with_capacity(visible.end - visible.start);
-            self.parse_range(
-                buffer,
-                anchor_line..prev_start,
-                visible.start,
-                &mut state,
-                ctx,
-                &mut spans,
-            );
-            let overlap = visible.end - prev_start;
-            spans.extend(self.window_spans.drain(..overlap));
-            self.window_start = visible.start;
-            self.window_spans = spans;
-            if visible.end < prev_end {
-                self.end_state = None;
-            }
             return;
         }
         let anchor_idx = (visible.start / CHECKPOINT_STRIDE).min(self.checkpoints.len() - 1);
         self.advance_window(buffer, anchor_idx, visible, ctx);
     }
 
-    fn store_checkpoint(
+    fn scroll_forward_overlap(
         &mut self,
-        slot: usize,
-        parse_state: &ParseState,
-        highlight_state: &HighlightState,
-    ) {
-        let snap = LineCheckpoint {
-            parse: parse_state.clone(),
-            highlight: highlight_state.clone(),
+        buffer: &CodeBuffer,
+        visible: &Range<usize>,
+        prev_start: usize,
+        prev_end: usize,
+        ctx: &HighlightCtx<'_>,
+    ) -> bool {
+        if visible.start < prev_start || visible.start > prev_end || visible.end <= prev_end {
+            return false;
+        }
+        let Some((_, state)) = self.end_state.take_if(|(line, _)| *line == prev_end) else {
+            return false;
         };
+        let mut spans = std::mem::take(&mut self.window_spans);
+        let mut states = std::mem::take(&mut self.window_states);
+        let drop_prefix = visible.start - prev_start;
+        spans.drain(..drop_prefix);
+        states.drain(..drop_prefix);
+        let added = visible.end - prev_end;
+        spans.reserve(added);
+        states.reserve(added);
+        let end = self.parse_range(
+            buffer,
+            prev_end..visible.end,
+            prev_end,
+            state,
+            ctx,
+            &mut spans,
+            &mut states,
+        );
+        self.window_start = visible.start;
+        self.window_spans = spans;
+        self.window_states = states;
+        self.end_state = Some((visible.end, end));
+        true
+    }
+
+    fn scroll_backward_overlap(
+        &mut self,
+        buffer: &CodeBuffer,
+        visible: &Range<usize>,
+        prev_start: usize,
+        prev_end: usize,
+        ctx: &HighlightCtx<'_>,
+    ) -> bool {
+        if visible.start >= prev_start || visible.end <= prev_start || visible.end > prev_end {
+            return false;
+        }
+        let anchor_idx = (visible.start / CHECKPOINT_STRIDE).min(self.checkpoints.len() - 1);
+        let anchor_line = anchor_idx * CHECKPOINT_STRIDE;
+        let state = self.checkpoints[anchor_idx].clone();
+        let cap = visible.end - visible.start;
+        let mut spans = Vec::with_capacity(cap);
+        let mut states = Vec::with_capacity(cap);
+        let _ = self.parse_range(
+            buffer,
+            anchor_line..prev_start,
+            visible.start,
+            state,
+            ctx,
+            &mut spans,
+            &mut states,
+        );
+        let overlap = visible.end - prev_start;
+        spans.extend(self.window_spans.drain(..overlap));
+        states.extend(self.window_states.drain(..overlap));
+        self.window_start = visible.start;
+        self.window_spans = spans;
+        self.window_states = states;
+        if visible.end < prev_end {
+            self.end_state = None;
+        }
+        true
+    }
+
+    fn store_checkpoint(&mut self, slot: usize, state: &LineCheckpoint) {
         if slot < self.checkpoints.len() {
-            self.checkpoints[slot] = snap;
+            self.checkpoints[slot] = state.clone();
         } else {
             debug_assert_eq!(slot, self.checkpoints.len());
-            self.checkpoints.push(snap);
+            self.checkpoints.push(state.clone());
         }
     }
 }
@@ -371,29 +594,248 @@ impl SyntectHighlighter {
         buffer: &CodeBuffer,
         visible: Range<usize>,
         ctx: &HighlightCtx<'_>,
+        theme_changed: bool,
     ) -> bool {
-        let prev_window_start = cache.window_start;
-        let prev_window_spans = std::mem::take(&mut cache.window_spans);
+        let prev_start = cache.window_start;
+        let prev_spans = std::mem::take(&mut cache.window_spans);
+        let prev_states = std::mem::take(&mut cache.window_states);
+        // Old spans carry the prior theme's colors and cannot be reused across a theme switch.
+        let prev = if theme_changed {
+            PrevWindow {
+                start: 0,
+                spans: &[],
+                states: &[],
+            }
+        } else {
+            PrevWindow {
+                start: prev_start,
+                spans: &prev_spans,
+                states: &prev_states,
+            }
+        };
         let prev_line_count = cache.line_count;
         let prev_versions_len = cache.line_versions.len();
         let line_count = buffer.line_count();
-
         let dirty_from = cache.first_dirty_line(buffer, visible.end);
-        let anchor_idx =
-            cache.rewind_for_edit(dirty_from, visible.start, self.syntax, ctx.highlighter);
-        cache.line_versions.truncate(dirty_from);
+
         cache.buffer_version = buffer.version();
         cache.line_count = line_count;
-        cache.advance_window(buffer, anchor_idx, visible.clone(), ctx);
+        if prev_line_count != line_count {
+            return self.prepare_line_count_edit(cache, buffer, visible, dirty_from, &prev, ctx);
+        }
+        self.prepare_same_line_count_edit(
+            cache,
+            buffer,
+            visible,
+            dirty_from,
+            prev_versions_len,
+            &prev,
+            ctx,
+        )
+    }
 
-        prev_line_count != line_count
-            || (dirty_from + 1 >= visible.end && prev_versions_len > visible.end)
-            || (dirty_from < prev_versions_len
-                && cache.downstream_spans_changed(
-                    dirty_from,
-                    prev_window_start,
-                    &prev_window_spans,
-                ))
+    fn prepare_line_count_edit(
+        &self,
+        cache: &mut HighlightCacheState,
+        buffer: &CodeBuffer,
+        visible: Range<usize>,
+        dirty_from: usize,
+        prev: &PrevWindow<'_>,
+        ctx: &HighlightCtx<'_>,
+    ) -> bool {
+        cache.truncate_from(dirty_from);
+        cache.ensure_root_checkpoint(self.syntax);
+        let (mut spans, mut states, collect_from, start_line, initial_state) =
+            seed_preserved_prefix(cache, &visible, dirty_from, prev);
+        let end = cache.parse_range(
+            buffer,
+            start_line..visible.end,
+            collect_from,
+            initial_state,
+            ctx,
+            &mut spans,
+            &mut states,
+        );
+        cache.window_start = visible.start;
+        cache.window_spans = spans;
+        cache.window_states = states;
+        cache.end_state = Some((visible.end, end));
+        true
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal edit reconciler sharing snapshot bounds and highlight context"
+    )]
+    fn prepare_same_line_count_edit(
+        &self,
+        cache: &mut HighlightCacheState,
+        buffer: &CodeBuffer,
+        visible: Range<usize>,
+        dirty_from: usize,
+        prev_versions_len: usize,
+        prev: &PrevWindow<'_>,
+        ctx: &HighlightCtx<'_>,
+    ) -> bool {
+        let (last_dirty_vis, first_dirty_after) =
+            cache.dirty_bounds(buffer, dirty_from, visible.end);
+        if dirty_from >= visible.end {
+            if let Some(first_after) = first_dirty_after {
+                cache.truncate_from(first_after);
+            }
+            if prev.covers(&visible) {
+                cache.window_start = visible.start;
+                cache.window_spans = prev.slice(&visible).to_vec();
+                cache.window_states = prev.states_slice(&visible).to_vec();
+            } else {
+                cache.rehighlight_theme(buffer, visible, ctx);
+            }
+            return first_dirty_after.is_some();
+        }
+
+        cache.ensure_root_checkpoint(self.syntax);
+        let (mut spans, mut states, collect_from, start_line, initial_state) =
+            seed_preserved_prefix(cache, &visible, dirty_from, prev);
+        let spec = EditScanSpec {
+            start_line,
+            initial_state,
+            collect_from,
+            visible: &visible,
+            last_dirty_vis,
+            prev,
+        };
+        let scan = cache.scan_edit_until_converged(buffer, &spec, ctx, &mut spans, &mut states);
+        finish_same_line_count_scan(
+            cache,
+            buffer,
+            visible,
+            dirty_from,
+            prev_versions_len,
+            first_dirty_after,
+            prev,
+            ctx,
+            spans,
+            states,
+            scan,
+        )
+    }
+}
+
+fn finish_converged(
+    next_line: usize,
+    visible: &Range<usize>,
+    prev: &PrevWindow<'_>,
+    out_spans: &mut Vec<Vec<CodeSpan>>,
+    out_states: &mut Vec<LineCheckpoint>,
+) -> Option<EditScan> {
+    if next_line <= visible.start {
+        if prev.covers(visible) {
+            out_spans.clear();
+            out_states.clear();
+            out_spans.extend_from_slice(prev.slice(visible));
+            out_states.extend_from_slice(prev.states_slice(visible));
+            return Some(EditScan::ConvergedWindowComplete);
+        }
+        return Some(EditScan::ConvergedBeforeVisible);
+    }
+    let tail = next_line..visible.end;
+    if tail.is_empty() || prev.covers(&tail) {
+        out_spans.extend_from_slice(prev.slice(&tail));
+        out_states.extend_from_slice(prev.states_slice(&tail));
+        return Some(EditScan::ConvergedWindowComplete);
+    }
+    None
+}
+
+fn seed_preserved_prefix(
+    cache: &HighlightCacheState,
+    visible: &Range<usize>,
+    dirty_from: usize,
+    prev: &PrevWindow<'_>,
+) -> (
+    Vec<Vec<CodeSpan>>,
+    Vec<LineCheckpoint>,
+    usize,
+    usize,
+    LineCheckpoint,
+) {
+    let cap = visible.end.saturating_sub(visible.start);
+    let mut spans = Vec::with_capacity(cap);
+    let mut states = Vec::with_capacity(cap);
+    let prefix = visible.start..dirty_from.clamp(visible.start, visible.end);
+    let collect_from = if !prefix.is_empty() && prev.covers(&prefix) {
+        spans.extend_from_slice(prev.slice(&prefix));
+        states.extend_from_slice(prev.states_slice(&prefix));
+        prefix.end
+    } else {
+        visible.start
+    };
+    if let Some(prev_line) = collect_from.checked_sub(1)
+        && prev_line < dirty_from
+        && let Some(st) = prev.state_after(prev_line)
+    {
+        return (spans, states, collect_from, collect_from, st.clone());
+    }
+    let anchor_idx =
+        (dirty_from.min(collect_from) / CHECKPOINT_STRIDE).min(cache.checkpoints.len() - 1);
+    (
+        spans,
+        states,
+        collect_from,
+        anchor_idx * CHECKPOINT_STRIDE,
+        cache.checkpoints[anchor_idx].clone(),
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "completes same-line-count edit reconciliation from scan outcome"
+)]
+fn finish_same_line_count_scan(
+    cache: &mut HighlightCacheState,
+    buffer: &CodeBuffer,
+    visible: Range<usize>,
+    dirty_from: usize,
+    prev_versions_len: usize,
+    first_dirty_after: Option<usize>,
+    prev: &PrevWindow<'_>,
+    ctx: &HighlightCtx<'_>,
+    spans: Vec<Vec<CodeSpan>>,
+    states: Vec<LineCheckpoint>,
+    scan: EditScan,
+) -> bool {
+    match scan {
+        EditScan::ConvergedWindowComplete => {
+            if let Some(first_after) = first_dirty_after {
+                cache.truncate_from(first_after);
+            }
+            cache.window_start = visible.start;
+            cache.window_spans = spans;
+            cache.window_states = states;
+            if cache
+                .end_state
+                .as_ref()
+                .is_some_and(|(end, _)| *end != visible.end)
+            {
+                cache.end_state = None;
+            }
+            cache.downstream_spans_changed(dirty_from, prev)
+        }
+        EditScan::ConvergedBeforeVisible => {
+            if let Some(first_after) = first_dirty_after {
+                cache.truncate_from(first_after);
+            }
+            cache.rehighlight_theme(buffer, visible, ctx);
+            cache.downstream_spans_changed(dirty_from, prev)
+        }
+        EditScan::Diverged(state) => {
+            cache.truncate_from(visible.end);
+            cache.window_start = visible.start;
+            cache.window_spans = spans;
+            cache.window_states = states;
+            cache.end_state = Some((visible.end, state));
+            prev_versions_len > visible.end || cache.downstream_spans_changed(dirty_from, prev)
+        }
     }
 }
 
@@ -412,35 +854,39 @@ impl SyntaxHighlighter for SyntectHighlighter {
         let visible = start_visible..end_line;
 
         let mut cache = self.cache.borrow_mut();
-        let theme_changed = cache.dark_mode != dark_mode || cache.checkpoints.is_empty();
-        let buffer_changed = cache.buffer_version != buffer.version();
-        if !theme_changed
-            && !buffer_changed
-            && start_visible >= cache.window_start
-            && end_line <= cache.window_start + cache.window_spans.len()
-        {
+        if cache.is_clean_for(buffer.version(), dark_mode, &visible) {
             return;
         }
+        let uninitialized = cache.checkpoints.is_empty();
+        let theme_changed = cache.dark_mode != dark_mode;
+        let buffer_changed = cache.buffer_version != buffer.version();
 
         let syntaxes = syntax_set();
         let theme = theme_for(dark_mode);
-        let highlighter = Highlighter::new(theme);
         let ctx = HighlightCtx {
             syntaxes,
-            highlighter: &highlighter,
+            highlighter: highlighter_for(dark_mode),
             default_fg: theme.settings.foreground,
         };
 
-        if theme_changed {
+        if uninitialized {
             cache.reset(dark_mode);
-            cache.ensure_root_checkpoint(self.syntax, &highlighter);
+            cache.ensure_root_checkpoint(self.syntax);
             cache.buffer_version = buffer.version();
             cache.line_count = line_count;
             cache.advance_window(buffer, 0, visible, &ctx);
         } else if !buffer_changed {
-            cache.scroll_window(buffer, visible, &ctx);
-        } else if self.prepare_after_edit(&mut cache, buffer, visible, &ctx) {
-            self.generation.set(self.generation.get().wrapping_add(1));
+            if theme_changed {
+                cache.dark_mode = dark_mode;
+                cache.rehighlight_theme(buffer, visible, &ctx);
+            } else {
+                cache.scroll_window(buffer, visible, &ctx);
+            }
+        } else {
+            cache.dark_mode = dark_mode;
+            if self.prepare_after_edit(&mut cache, buffer, visible, &ctx, theme_changed) {
+                self.generation.set(self.generation.get().wrapping_add(1));
+            }
         }
     }
 
@@ -457,59 +903,76 @@ impl SyntaxHighlighter for SyntectHighlighter {
                 return spans.clone();
             }
         }
-        let syntaxes = syntax_set();
         let theme = theme_for(dark_mode);
-        let highlighter = Highlighter::new(theme);
+        let ctx = HighlightCtx {
+            syntaxes: syntax_set(),
+            highlighter: highlighter_for(dark_mode),
+            default_fg: theme.settings.foreground,
+        };
         let mut parse_state = ParseState::new(self.syntax);
-        let mut highlight_state = HighlightState::new(&highlighter, ScopeStack::new());
+        let mut highlight_state = HighlightState::new(ctx.highlighter, ScopeStack::new());
         let mut line_buf = String::new();
-        highlight_step(
+        highlight_visible_line(
             line_text,
             &mut line_buf,
-            syntaxes,
-            &highlighter,
+            &ctx,
             &mut parse_state,
             &mut highlight_state,
-            theme.settings.foreground,
-            true,
         )
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal per-line syntect step sharing caller-owned parse and highlight buffers"
-)]
-fn highlight_step(
+fn parse_line_ops(
     line_text: &str,
     line_buf: &mut String,
     syntaxes: &SyntaxSet,
-    highlighter: &Highlighter<'_>,
     parse_state: &mut ParseState,
-    highlight_state: &mut HighlightState,
-    default_fg: Option<SyntectColor>,
-    collect_spans: bool,
-) -> Vec<CodeSpan> {
+) -> Option<Vec<(usize, ScopeStackOp)>> {
+    // Minified multi-megabyte single lines stall syntect's regex engine on the UI thread.
+    if line_text.len() > MAX_HIGHLIGHT_LINE_BYTES {
+        return None;
+    }
     line_buf.clear();
     line_buf.push_str(line_text);
     line_buf.push('\n');
-    let Ok(ops) = parse_state.parse_line(line_buf, syntaxes) else {
+    parse_state.parse_line(line_buf, syntaxes).ok()
+}
+
+fn advance_scope_only(
+    line_text: &str,
+    line_buf: &mut String,
+    syntaxes: &SyntaxSet,
+    state: &mut LineCheckpoint,
+) {
+    let Some(ops) = parse_line_ops(line_text, line_buf, syntaxes, &mut state.parse) else {
+        return;
+    };
+    for (_, op) in &ops {
+        if state.scope.apply(op).is_err() {
+            break;
+        }
+    }
+}
+
+fn highlight_visible_line(
+    line_text: &str,
+    line_buf: &mut String,
+    ctx: &HighlightCtx<'_>,
+    parse_state: &mut ParseState,
+    highlight_state: &mut HighlightState,
+) -> Vec<CodeSpan> {
+    let Some(ops) = parse_line_ops(line_text, line_buf, ctx.syntaxes, parse_state) else {
         return Vec::new();
     };
-    let iter = HighlightIterator::new(highlight_state, &ops, line_buf, highlighter);
-    if !collect_spans {
-        for _ in iter {}
-        return Vec::new();
-    }
     let line_len = line_text.len();
     let mut offset = 0;
     let mut spans = Vec::new();
-    for (style, slice) in iter {
+    for (style, slice) in HighlightIterator::new(highlight_state, &ops, line_buf, ctx.highlighter) {
         let start = offset.min(line_len);
         offset += slice.len();
         let end = offset.min(line_len);
         if start < end
-            && let Some(span) = span_from_style(start..end, style, default_fg)
+            && let Some(span) = span_from_style(start..end, style, ctx.default_fg)
         {
             spans.push(span);
         }
@@ -738,5 +1201,65 @@ mod tests {
         hl.prepare(&buffer, 56..96, true);
         assert!(hl.cache.borrow().parsed_lines - before < 20);
         assert_window_matches_cold(&hl, &buffer, 56..96, true);
+    }
+
+    #[test]
+    fn single_line_edit_converges_and_keeps_downstream_checkpoints() {
+        use std::fmt::Write;
+        let mut source = String::new();
+        for idx in 0..400 {
+            let _ = writeln!(source, "pub fn item_{idx}(x: i32) -> i32 {{ x + {idx} }}");
+        }
+        let mut buffer = CodeBuffer::from_str(&source);
+        let hl = SyntectHighlighter::for_document(Some(Path::new("large.rs")), None);
+
+        hl.prepare(&buffer, 350..390, true);
+        let deep_checkpoints = hl.cache.borrow().checkpoints.len();
+        assert!(deep_checkpoints >= 24);
+
+        hl.prepare(&buffer, 0..40, true);
+        let gen_before = hl.generation();
+        let parsed_before = hl.cache.borrow().parsed_lines;
+
+        buffer.set_cursor(5, 0);
+        buffer.insert(" ");
+        hl.prepare(&buffer, 0..40, true);
+
+        assert_eq!(hl.generation(), gen_before);
+        assert_eq!(hl.cache.borrow().checkpoints.len(), deep_checkpoints);
+        assert_eq!(hl.cache.borrow().parsed_lines - parsed_before, 1);
+        assert_window_matches_cold(&hl, &buffer, 0..40, true);
+
+        let jump_before = hl.cache.borrow().parsed_lines;
+        hl.prepare(&buffer, 350..390, true);
+        assert!(hl.cache.borrow().parsed_lines - jump_before <= 40 + CHECKPOINT_STRIDE);
+        assert_window_matches_cold(&hl, &buffer, 350..390, true);
+    }
+
+    #[test]
+    fn theme_toggle_preserves_checkpoints_and_rehighlights_only_visible_window() {
+        use std::fmt::Write;
+        let mut source = String::new();
+        for idx in 0..320 {
+            let _ = writeln!(source, "pub fn item_{idx}(x: i32) -> i32 {{ x + {idx} }}");
+        }
+        let buffer = CodeBuffer::from_str(&source);
+        let hl = SyntectHighlighter::for_document(Some(Path::new("theme.rs")), None);
+
+        hl.prepare(&buffer, 260..300, true);
+        let checkpoints = hl.cache.borrow().checkpoints.len();
+        let parsed_before = hl.cache.borrow().parsed_lines;
+
+        hl.prepare(&buffer, 260..300, false);
+        assert_eq!(hl.cache.borrow().checkpoints.len(), checkpoints);
+        assert!(hl.cache.borrow().parsed_lines - parsed_before <= 40 + CHECKPOINT_STRIDE);
+        assert_window_matches_cold(&hl, &buffer, 260..300, false);
+    }
+
+    #[test]
+    fn oversized_minified_line_is_skipped_safely() {
+        let huge = "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 128);
+        let hl = SyntectHighlighter::for_document(Some(Path::new("bundle.js")), None);
+        assert!(hl.highlight_line(0, &huge, true).is_empty());
     }
 }

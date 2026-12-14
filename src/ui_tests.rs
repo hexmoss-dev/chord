@@ -2,13 +2,14 @@
 //! syntax highlighting, find and replace, go-to-line, zoom, preferences font
 //! picker, external disk-change alerts, and single-instance file deduplication.
 
-use std::{fs, thread, time::Duration};
+use std::{fmt::Write as _, fs, thread, time::Duration};
 
 use meridian_toolkit::{SyntaxHighlighter, prelude::*, testing::AppDriver};
 
 use crate::{
-    app::{ChordApp, Message},
+    app::{ChordApp, Message, WindowId},
     config::Config,
+    document::HIGHLIGHT_WINDOW_THRESHOLD,
 };
 
 fn test_fonts() -> Vec<FontFamilyInfo> {
@@ -234,8 +235,10 @@ fn external_disk_change_banner_reload_and_overwrite_confirmation() {
     thread::sleep(Duration::from_millis(20));
     fs::write(&path, "version two").unwrap();
 
-    app.send(Message::CheckDiskChanges);
-    assert!(app.shows("The file changed on disk"));
+    app.send(Message::PollDiskChanges);
+    app.run_until("external disk change banner", |app| {
+        app.shows("The file changed on disk")
+    });
 
     // Saving without reloading asks for overwrite confirmation first.
     app.type_into("Document Editor", "local edit");
@@ -265,4 +268,429 @@ fn single_tab_modified_indicator_and_invalid_regex_feedback() {
     app.press("Regular Expressions");
     app.type_into("Find", "[unclosed");
     assert!(app.shows("Invalid regex"));
+}
+
+fn tab_titles(app: &AppDriver<ChordApp>, win_id: WindowId) -> Vec<String> {
+    app.with(|state| {
+        state
+            .window(win_id)
+            .map(|win| win.tabs.iter().map(|doc| doc.title().to_owned()).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn open_named_files(app: &mut AppDriver<ChordApp>, dir: &std::path::Path, names: &[&str]) {
+    let targets: Vec<OpenTarget> = names
+        .iter()
+        .map(|name| {
+            let path = dir.join(name);
+            fs::write(&path, format!("body of {name}\n")).unwrap();
+            OpenTarget::Path(path)
+        })
+        .collect();
+    app.send(Message::OpenTargets(targets));
+}
+
+#[test]
+fn tab_drag_reorders_within_window_and_rolls_back_on_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = launch_app();
+    open_named_files(
+        &mut app,
+        dir.path(),
+        &["first.txt", "second.txt", "third.txt"],
+    );
+    let main_id = app.with(|state| state.main_window().id);
+    let ids_before: Vec<_> = app.with(|state| {
+        state
+            .window(main_id)
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|doc| doc.id)
+            .collect()
+    });
+    assert_eq!(
+        tab_titles(&app, main_id),
+        ["first.txt", "second.txt", "third.txt"]
+    );
+    assert_eq!(
+        app.with(|state| state.window(main_id).unwrap().active_tab),
+        2
+    );
+
+    app.send(Message::DragTab(main_id, 0, DragPhase::Began));
+    app.send(Message::DragTab(main_id, 0, DragPhase::Moved));
+    app.send(Message::TabOver(main_id, 3));
+    assert_eq!(
+        tab_titles(&app, main_id),
+        ["second.txt", "third.txt", "first.txt"]
+    );
+    assert_eq!(
+        app.with(|state| state.window(main_id).unwrap().active_tab),
+        1
+    );
+
+    app.send(Message::TabOver(main_id, 3));
+    assert_eq!(
+        tab_titles(&app, main_id),
+        ["second.txt", "third.txt", "first.txt"]
+    );
+
+    app.send(Message::DragTab(main_id, 0, DragPhase::Refused));
+    assert_eq!(
+        tab_titles(&app, main_id),
+        ["first.txt", "second.txt", "third.txt"]
+    );
+    assert_eq!(
+        app.with(|state| state.window(main_id).unwrap().active_tab),
+        2
+    );
+    assert!(!app.with(ChordApp::has_active_tab_drag));
+
+    app.send(Message::DragTab(main_id, 0, DragPhase::Began));
+    app.send(Message::TabOver(main_id, 2));
+    app.send(Message::DragTab(main_id, 0, DragPhase::Ended));
+    assert_eq!(
+        tab_titles(&app, main_id),
+        ["second.txt", "first.txt", "third.txt"]
+    );
+    let ids_after: Vec<_> = app.with(|state| {
+        state
+            .window(main_id)
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|doc| doc.id)
+            .collect()
+    });
+    assert_eq!(ids_after, vec![ids_before[1], ids_before[0], ids_before[2]]);
+    assert!(!app.with(ChordApp::has_active_tab_drag));
+}
+
+#[test]
+fn tab_drag_detaches_to_independent_window_reattaches_and_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = launch_app();
+    open_named_files(&mut app, dir.path(), &["alpha.txt", "beta.txt"]);
+    let main_id = app.with(|state| state.main_window().id);
+    app.send(Message::SelectTab(main_id, 0));
+    assert_eq!(app.window_count(), 1);
+
+    app.send(Message::DragTab(main_id, 1, DragPhase::Began));
+    app.send(Message::DetachTab);
+    app.send(Message::DetachTab);
+    assert_eq!(app.window_count(), 2);
+    let detached_id = app.with(|state| state.windows_list()[1].id);
+    assert_eq!(tab_titles(&app, main_id), ["alpha.txt"]);
+    assert_eq!(tab_titles(&app, detached_id), ["beta.txt"]);
+
+    app.send(Message::TabOver(main_id, 0));
+    assert_eq!(app.window_count(), 1);
+    assert_eq!(tab_titles(&app, main_id), ["beta.txt", "alpha.txt"]);
+
+    app.send(Message::DetachTab);
+    assert_eq!(app.window_count(), 2);
+    app.send(Message::DragTab(main_id, 1, DragPhase::Refused));
+    assert_eq!(app.window_count(), 1);
+    assert_eq!(tab_titles(&app, main_id), ["alpha.txt", "beta.txt"]);
+    assert_eq!(
+        app.with(|state| state.window(main_id).unwrap().active_tab),
+        0
+    );
+    assert!(!app.with(ChordApp::has_active_tab_drag));
+
+    app.send(Message::DragTab(main_id, 1, DragPhase::Began));
+    app.send(Message::DetachTab);
+    app.send(Message::DragTab(main_id, 1, DragPhase::Ended));
+    assert_eq!(app.window_count(), 2);
+    assert!(!app.with(ChordApp::has_active_tab_drag));
+}
+
+#[test]
+fn cross_window_tab_transfer_handles_single_tab_windows_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = launch_app();
+    open_named_files(&mut app, dir.path(), &["one.txt", "two.txt"]);
+    let main_id = app.with(|state| state.main_window().id);
+
+    app.send(Message::NewWindow);
+    assert_eq!(app.window_count(), 2);
+    let second_id = app.with(|state| state.windows_list()[1].id);
+    assert_eq!(
+        app.with(|state| state.window(second_id).unwrap().tabs.len()),
+        1
+    );
+    let untitled_labels = |driver: &AppDriver<ChordApp>| {
+        driver
+            .texts()
+            .iter()
+            .filter(|label| label.as_str() == "Untitled Document")
+            .count()
+    };
+    assert_eq!(untitled_labels(&app), 1);
+
+    // Refusing a drag that temporarily emptied a single-tab secondary window restores its live surface.
+    app.send(Message::DragTab(second_id, 0, DragPhase::Began));
+    app.send(Message::TabOver(main_id, 0));
+    assert_eq!(app.window_count(), 1);
+    app.send(Message::DragTab(second_id, 0, DragPhase::Refused));
+    assert_eq!(app.window_count(), 2);
+    assert_eq!(tab_titles(&app, second_id), ["Untitled Document"]);
+    assert_eq!(untitled_labels(&app), 1);
+
+    // Single-tab windows expose their tab bar while another window's tab drag is active.
+    app.send(Message::DragTab(main_id, 0, DragPhase::Began));
+    assert!(app.with(ChordApp::has_active_tab_drag));
+    assert_eq!(untitled_labels(&app), 2);
+    app.send(Message::TabOver(second_id, 1));
+    app.send(Message::DragTab(main_id, 0, DragPhase::Ended));
+
+    assert_eq!(tab_titles(&app, main_id), ["two.txt"]);
+    assert_eq!(
+        tab_titles(&app, second_id),
+        ["Untitled Document", "one.txt"]
+    );
+    assert_eq!(
+        app.with(|state| state.window(second_id).unwrap().active_tab),
+        1
+    );
+
+    // Dragging the only tab of a window does not detach into an empty window, and
+    // dropping it into another window closes the emptied source window cleanly.
+    app.send(Message::DragTab(main_id, 0, DragPhase::Began));
+    app.send(Message::DetachTab);
+    assert_eq!(app.window_count(), 2);
+    assert_eq!(tab_titles(&app, main_id), ["two.txt"]);
+
+    app.send(Message::TabOver(second_id, 0));
+    assert_eq!(app.window_count(), 1);
+    assert!(app.with(|state| state.window(main_id).is_none()));
+    assert_eq!(
+        tab_titles(&app, second_id),
+        ["two.txt", "Untitled Document", "one.txt"]
+    );
+
+    // Refusal rolls back even when the single-tab source window was temporarily closed.
+    app.send(Message::DragTab(main_id, 0, DragPhase::Refused));
+    assert_eq!(app.window_count(), 2);
+    assert_eq!(tab_titles(&app, main_id), ["two.txt"]);
+    assert_eq!(
+        tab_titles(&app, second_id),
+        ["Untitled Document", "one.txt"]
+    );
+
+    app.send(Message::DragTab(main_id, 0, DragPhase::Began));
+    app.send(Message::TabOver(second_id, 0));
+    app.send(Message::DragTab(main_id, 0, DragPhase::Ended));
+    assert_eq!(app.window_count(), 1);
+    assert!(app.with(|state| state.window(main_id).is_none()));
+    assert_eq!(
+        tab_titles(&app, second_id),
+        ["two.txt", "Untitled Document", "one.txt"]
+    );
+}
+
+#[test]
+fn closing_main_window_keeps_secondary_window_open_and_preserves_active_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = launch_app();
+    open_named_files(
+        &mut app,
+        dir.path(),
+        &["first.txt", "second.txt", "third.txt"],
+    );
+    let main_id = app.with(|state| state.main_window().id);
+    assert_eq!(
+        app.with(|state| state.window(main_id).unwrap().active_tab),
+        2
+    );
+
+    // Closing a non-active earlier tab keeps the active document selected.
+    app.send(Message::RequestCloseTab(main_id, 0));
+    assert_eq!(tab_titles(&app, main_id), ["second.txt", "third.txt"]);
+    assert_eq!(
+        app.with(|state| {
+            state
+                .window(main_id)
+                .unwrap()
+                .active_document()
+                .unwrap()
+                .title()
+                .to_owned()
+        }),
+        "third.txt"
+    );
+
+    app.send(Message::MoveTabToNewWindow(main_id, 0));
+    assert_eq!(app.window_count(), 2);
+    let win2 = app.with(|state| state.windows_list()[1].id);
+    assert_eq!(tab_titles(&app, win2), ["second.txt"]);
+
+    app.with(|state| {
+        state
+            .window(win2)
+            .unwrap()
+            .active_document()
+            .unwrap()
+            .handle
+            .insert("edited ");
+    });
+    let win2_doc = app.with(|state| state.window(win2).unwrap().active_document().unwrap().id);
+    app.send(Message::BufferChanged(win2, win2_doc));
+    assert!(app.shows("• second.txt"));
+
+    app.send(Message::RequestCloseWindow(main_id));
+    assert!(!app.closed());
+    assert_eq!(app.window_count(), 1);
+    assert!(app.with(|state| state.window(main_id).is_none() && state.window(win2).is_some()));
+
+    // Opening a file:// URI target while the main window is closed routes to the remaining window.
+    let fourth = dir.path().join("fourth.txt");
+    fs::write(&fourth, "opened later\n").unwrap();
+    let uri = format!("file://{}", fourth.display());
+    app.send(Message::OpenTargets(vec![OpenTarget::Uri(uri)]));
+    assert_eq!(tab_titles(&app, win2), ["second.txt", "fourth.txt"]);
+
+    app.send(Message::RequestCloseWindow(win2));
+    assert!(app.shows("Save Changes?"));
+    app.press("Discard");
+    assert!(app.closed());
+}
+
+#[test]
+fn file_drag_drop_opens_files_and_toggles_concentric_drop_halo() {
+    let dir = tempfile::tempdir().unwrap();
+    let dropped = dir.path().join("dropped note.txt");
+    fs::write(&dropped, "dropped content").unwrap();
+    let uri = format!("file://{}", dropped.to_string_lossy().replace(' ', "%20"));
+
+    let mut app = launch_app();
+    let main_id = app.with(|state| state.main_window().id);
+
+    app.send(Message::FileDropHover(main_id, true));
+    assert!(app.with(|state| state.window(main_id).unwrap().drop_hover));
+
+    let mut maximized = WindowState::default();
+    maximized.maximized = true;
+    app.set_window_state(maximized);
+    assert!(app.with(|state| state.window(main_id).unwrap().drop_hover));
+
+    let mut fullscreen = WindowState::default();
+    fullscreen.fullscreen = true;
+    app.set_window_state(fullscreen);
+    assert!(app.with(|state| state.window(main_id).unwrap().drop_hover));
+
+    app.send(Message::FileDropHover(main_id, false));
+    assert!(!app.with(|state| state.window(main_id).unwrap().drop_hover));
+
+    app.drop_files("Document Editor", &[&uri]);
+    assert!(!app.with(|state| state.window(main_id).unwrap().drop_hover));
+    assert_eq!(tab_titles(&app, main_id), ["dropped note.txt"]);
+    assert_eq!(
+        app.with(|state| state.main_window().active_document().unwrap().handle.text()),
+        "dropped content"
+    );
+}
+
+#[test]
+fn large_file_search_windows_highlights_debounces_edits_and_skips_noop_updates() {
+    let mut text = String::new();
+    for idx in 0..2_500 {
+        let _ = writeln!(text, "let token_{idx} = token + {idx};");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let big_path = dir.path().join("big.rs");
+    fs::write(&big_path, &text).unwrap();
+
+    let mut app = launch_app();
+    app.send(Message::OpenTargets(vec![OpenTarget::Path(big_path)]));
+    let main_id = app.with(|state| state.main_window().id);
+    let doc_id = app.with(|state| state.main_window().active_document().unwrap().id);
+
+    app.shortcut("<Control>f");
+    app.type_into("Find", "token");
+    app.with(|state| {
+        let doc = state.main_window().active_document().unwrap();
+        assert_eq!(doc.search.matches.len(), 5_000);
+        assert!(doc.uses_windowed_highlights());
+        let (visible_slice, active) = doc.visible_search_highlights();
+        assert!(!visible_slice.is_empty());
+        assert!(visible_slice.len() < HIGHLIGHT_WINDOW_THRESHOLD * 2);
+        assert!(active.is_some());
+    });
+
+    // Editing a >2000-line file with Find open debounces search recomputation.
+    let version_before = app.with(|state| {
+        state
+            .main_window()
+            .active_document()
+            .unwrap()
+            .search
+            .buffer_version
+    });
+    app.with(|state| {
+        let doc = state.main_window().active_document().unwrap();
+        doc.handle.set_cursor(0, 0);
+        doc.handle.insert("token ");
+    });
+    app.send(Message::BufferChanged(main_id, doc_id));
+    let version_immediately = app.with(|state| {
+        state
+            .main_window()
+            .active_document()
+            .unwrap()
+            .search
+            .buffer_version
+    });
+    assert_eq!(version_immediately, version_before);
+    app.run_until("debounced search refresh", |app| {
+        app.with(|state| {
+            state
+                .main_window()
+                .active_document()
+                .unwrap()
+                .search
+                .matches
+                .len()
+                == 5_001
+        })
+    });
+
+    // Pasting a multi-line shebang into an untitled tab detects syntax even when cursor moves off line 0.
+    app.shortcut("<Control>t");
+    let untitled_id = app.with(|state| state.main_window().active_document().unwrap().id);
+    app.with(|state| {
+        state
+            .main_window()
+            .active_document()
+            .unwrap()
+            .handle
+            .insert("#!/usr/bin/env bash\necho ok\n");
+    });
+    app.send(Message::BufferChanged(main_id, untitled_id));
+    assert!(app.with(|state| {
+        let name = state
+            .main_window()
+            .active_document()
+            .unwrap()
+            .highlighter
+            .syntax_name();
+        name.contains("Bourne Again Shell") || name.contains("Bash")
+    }));
+
+    // Verify no-op messages return false from update_changed to avoid redundant body rebuilds.
+    let sender = app.sender();
+    let mut probe = ChordApp::new(sender, Config::default(), false);
+    assert!(!probe.update_changed(Message::DragTab(WindowId(1), 0, DragPhase::Moved)));
+    assert!(!probe.update_changed(Message::FileDropHover(WindowId(1), false)));
+    assert!(probe.update_changed(Message::FileDropHover(WindowId(1), true)));
+    assert!(!probe.update_changed(Message::FileDropHover(WindowId(1), true)));
+    assert!(!probe.update_changed(Message::SelectTab(WindowId(1), 0)));
+    assert!(!probe.update_changed(Message::PollDiskChanges));
+    assert!(!probe.update_changed(Message::DiskChangesChecked(Vec::new())));
+    assert!(!probe.update_changed(Message::WindowGeometryChanged(
+        WindowId(1),
+        WindowGeometry::new(900.0, 640.0),
+    )));
 }
