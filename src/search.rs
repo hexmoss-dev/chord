@@ -1,5 +1,7 @@
 //! Literal and regular-expression find and replace over [`CodeBuffer`] and [`CodeEditorHandle`].
 
+use std::ops::Range;
+
 use meridian_toolkit::{CodeBuffer, CodeEditorHandle, CodeMatch, CodePos, SearchOptions};
 use regex::{Regex, RegexBuilder};
 
@@ -18,35 +20,74 @@ pub struct SearchOutcome {
 }
 
 /// Finds all matches for `params` inside `buffer`.
+#[cfg(test)]
 pub fn find_all(buffer: &CodeBuffer, params: &SearchParams) -> SearchOutcome {
     if params.query.is_empty() {
         return SearchOutcome::default();
     }
     if !params.regex {
-        let options = SearchOptions::new()
-            .case_sensitive(params.case_sensitive)
-            .whole_word(params.whole_word);
-        return SearchOutcome {
-            matches: buffer.find_matches(&params.query, options),
-            regex_error: None,
-        };
+        return find_literal_all(buffer, params);
     }
-    let compiled = match compile_regex(params) {
-        Ok(compiled) => compiled,
-        Err(error) => {
-            return SearchOutcome {
-                matches: Vec::new(),
-                regex_error: Some(error.to_string()),
-            };
+    match compile_regex(params) {
+        Ok(compiled) => find_all_with_compiled(buffer, params, Some(&compiled)),
+        Err(error) => SearchOutcome {
+            matches: Vec::new(),
+            regex_error: Some(error.to_string()),
+        },
+    }
+}
+
+/// Finds all matches for `params`, reusing `compiled` when `params.regex` is enabled.
+pub fn find_all_with_compiled(
+    buffer: &CodeBuffer,
+    params: &SearchParams,
+    compiled: Option<&Regex>,
+) -> SearchOutcome {
+    if params.query.is_empty() {
+        return SearchOutcome::default();
+    }
+    if !params.regex {
+        return find_literal_all(buffer, params);
+    }
+    let owned;
+    let regex = if let Some(cached) = compiled {
+        cached
+    } else {
+        match compile_regex(params) {
+            Ok(built) => {
+                owned = built;
+                &owned
+            }
+            Err(error) => {
+                return SearchOutcome {
+                    matches: Vec::new(),
+                    regex_error: Some(error.to_string()),
+                };
+            }
         }
     };
+    let matches = if is_single_line_pattern(&params.query) {
+        find_regex_matches_per_line(buffer, regex)
+    } else {
+        find_regex_matches_multiline(buffer, regex)
+    };
     SearchOutcome {
-        matches: find_regex_matches(buffer, &compiled),
+        matches,
         regex_error: None,
     }
 }
 
-fn compile_regex(params: &SearchParams) -> Result<Regex, regex::Error> {
+fn find_literal_all(buffer: &CodeBuffer, params: &SearchParams) -> SearchOutcome {
+    let options = SearchOptions::new()
+        .case_sensitive(params.case_sensitive)
+        .whole_word(params.whole_word);
+    SearchOutcome {
+        matches: buffer.find_matches(&params.query, options),
+        regex_error: None,
+    }
+}
+
+pub fn compile_regex(params: &SearchParams) -> Result<Regex, regex::Error> {
     let pattern = if params.whole_word {
         format!(r"\b(?:{})\b", params.query)
     } else {
@@ -58,10 +99,61 @@ fn compile_regex(params: &SearchParams) -> Result<Regex, regex::Error> {
         .build()
 }
 
+/// Conservative check for regex patterns guaranteed not to match `\n` or depend
+/// on whole-buffer anchors (`\A`/`\z`), allowing per-line scanning without joining.
+fn is_single_line_pattern(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        let byte = bytes[idx];
+        let next = bytes.get(idx + 1).copied();
+        if byte < 0x20
+            || (byte == b'[' && matches!(next, Some(b'^' | b':')))
+            || (byte == b'(' && next == Some(b'?'))
+        {
+            return false;
+        }
+        if byte == b'\\' {
+            let Some(escaped) = next else {
+                return false;
+            };
+            if !matches!(escaped, b'd' | b'w' | b'b' | b'B') && !escaped.is_ascii_punctuation() {
+                return false;
+            }
+            idx += 2;
+            continue;
+        }
+        idx += 1;
+    }
+    true
+}
+
+fn find_regex_matches_per_line(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeMatch> {
+    let mut matches = Vec::new();
+    for line_idx in 0..buffer.line_count() {
+        let Some(line) = buffer.line(line_idx) else {
+            continue;
+        };
+        for found in regex.find_iter(line) {
+            if !found.is_empty() {
+                matches.push(CodeMatch::new(
+                    CodePos::new(line_idx, found.start()),
+                    CodePos::new(line_idx, found.end()),
+                ));
+            }
+        }
+    }
+    matches
+}
+
 fn normalized_text_and_offsets(buffer: &CodeBuffer) -> (String, Vec<usize>) {
     let line_count = buffer.line_count();
+    let total_bytes: usize = (0..line_count)
+        .map(|idx| buffer.line(idx).map_or(0, str::len))
+        .sum::<usize>()
+        + line_count.saturating_sub(1);
     let mut offsets = Vec::with_capacity(line_count);
-    let mut joined = String::new();
+    let mut joined = String::with_capacity(total_bytes);
     for idx in 0..line_count {
         offsets.push(joined.len());
         if let Some(line) = buffer.line(idx) {
@@ -81,7 +173,7 @@ fn offset_to_pos(offsets: &[usize], byte_offset: usize) -> CodePos {
     CodePos::new(line, byte_offset.saturating_sub(offsets[line]))
 }
 
-fn find_regex_matches(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeMatch> {
+fn find_regex_matches_multiline(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeMatch> {
     let (joined, offsets) = normalized_text_and_offsets(buffer);
     regex
         .find_iter(&joined)
@@ -96,16 +188,17 @@ fn find_regex_matches(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeMatch> {
 }
 
 /// Replaces one `target` match in `handle`, expanding regex captures when `params.regex` is set.
-pub fn replace_match(
+pub fn replace_match_with_compiled(
     handle: &CodeEditorHandle,
     target: CodeMatch,
     replacement: &str,
     params: &SearchParams,
+    compiled: Option<&Regex>,
 ) -> Option<CodePos> {
     let expanded = if params.regex {
-        let compiled = compile_regex(params).ok()?;
+        let regex = compiled?;
         let slice = handle.with_buffer(|buffer| slice_range(buffer, target.start, target.end));
-        compiled.replace(&slice, replacement).into_owned()
+        regex.replace(&slice, replacement).into_owned()
     } else {
         replacement.to_owned()
     };
@@ -113,11 +206,27 @@ pub fn replace_match(
 }
 
 /// Replaces every match in `matches` inside one undoable transaction.
+#[cfg(test)]
 pub fn replace_all_matches(
     handle: &CodeEditorHandle,
     matches: &[CodeMatch],
     replacement: &str,
     params: &SearchParams,
+) -> usize {
+    let compiled = if params.regex && replacement.contains('$') {
+        compile_regex(params).ok()
+    } else {
+        None
+    };
+    replace_all_with_compiled(handle, matches, replacement, params, compiled.as_ref())
+}
+
+pub fn replace_all_with_compiled(
+    handle: &CodeEditorHandle,
+    matches: &[CodeMatch],
+    replacement: &str,
+    params: &SearchParams,
+    compiled: Option<&Regex>,
 ) -> usize {
     if matches.is_empty() {
         return 0;
@@ -125,7 +234,7 @@ pub fn replace_all_matches(
     if !params.regex || !replacement.contains('$') {
         return handle.replace_all(matches, replacement);
     }
-    let Ok(compiled) = compile_regex(params) else {
+    let Some(regex) = compiled else {
         return 0;
     };
     let (joined, offsets) = handle.with_buffer(normalized_text_and_offsets);
@@ -143,7 +252,7 @@ pub fn replace_all_matches(
             continue;
         }
         rebuilt.push_str(&joined[cursor..start]);
-        let expanded = compiled.replace(&joined[start..end], replacement);
+        let expanded = regex.replace(&joined[start..end], replacement);
         rebuilt.push_str(&expanded);
         cursor = end;
     }
@@ -187,8 +296,9 @@ pub fn active_match_index(
 ) -> Option<usize> {
     let (start, end) = selection?;
     matches
-        .iter()
-        .position(|found| found.start == start && found.end == end)
+        .binary_search_by_key(&start, |found| found.start)
+        .ok()
+        .filter(|&idx| matches[idx].end == end)
 }
 
 /// Returns the next match index after `from` (wrapping around to `0`).
@@ -201,10 +311,8 @@ pub fn next_match_index(
         return None;
     }
     let from = selection.map_or(cursor, |(_, end)| end);
-    matches
-        .iter()
-        .position(|found| found.start >= from)
-        .or(Some(0))
+    let idx = matches.partition_point(|found| found.start < from);
+    Some(if idx < matches.len() { idx } else { 0 })
 }
 
 /// Returns the previous match index before `from` (wrapping around to the last match).
@@ -217,10 +325,30 @@ pub fn prev_match_index(
         return None;
     }
     let from = selection.map_or(cursor, |(start, _)| start);
-    matches
-        .iter()
-        .rposition(|found| found.end <= from)
-        .or_else(|| Some(matches.len() - 1))
+    let count = matches.partition_point(|found| found.end <= from);
+    Some(if count > 0 {
+        count - 1
+    } else {
+        matches.len() - 1
+    })
+}
+
+/// Slices sorted non-overlapping `matches` overlapping `lines` and remaps `active_match`.
+pub fn matches_in_line_range(
+    matches: &[CodeMatch],
+    lines: Range<usize>,
+    active_match: Option<usize>,
+) -> (Vec<CodeMatch>, Option<usize>) {
+    if matches.is_empty() || lines.is_empty() {
+        return (Vec::new(), None);
+    }
+    let lo = matches.partition_point(|found| found.end.line < lines.start);
+    let hi = matches.partition_point(|found| found.start.line < lines.end);
+    if lo >= hi {
+        return (Vec::new(), None);
+    }
+    let remapped = active_match.and_then(|idx| (idx >= lo && idx < hi).then(|| idx - lo));
+    (matches[lo..hi].to_vec(), remapped)
 }
 
 #[cfg(test)]
@@ -319,5 +447,47 @@ mod tests {
             ),
             Some(1)
         );
+    }
+
+    #[test]
+    fn matches_in_line_range_slices_window_and_remaps_active_index() {
+        let matches = vec![
+            CodeMatch::new(CodePos::new(2, 0), CodePos::new(2, 4)),
+            CodeMatch::new(CodePos::new(10, 0), CodePos::new(12, 3)),
+            CodeMatch::new(CodePos::new(15, 2), CodePos::new(15, 5)),
+            CodeMatch::new(CodePos::new(30, 0), CodePos::new(30, 2)),
+        ];
+        let (window, active) = matches_in_line_range(&matches, 11..20, Some(2));
+        assert_eq!(window, vec![matches[1], matches[2]]);
+        assert_eq!(active, Some(1));
+
+        let (window_off, active_off) = matches_in_line_range(&matches, 11..20, Some(0));
+        assert_eq!(window_off.len(), 2);
+        assert_eq!(active_off, None);
+    }
+
+    #[test]
+    fn multiline_regex_still_matches_across_newlines() {
+        let buffer = CodeBuffer::from_str("first\nsecond\nthird");
+        for query in [
+            r"first\nsecond",
+            r"first[[:space:]]second",
+            r"first[\t- ]second",
+        ] {
+            let params = SearchParams {
+                query: query.to_owned(),
+                case_sensitive: true,
+                whole_word: false,
+                regex: true,
+            };
+            let found = find_all(&buffer, &params);
+            assert_eq!(
+                found.matches.len(),
+                1,
+                "query {query:?} must match across lines"
+            );
+            assert_eq!(found.matches[0].start, CodePos::new(0, 0));
+            assert_eq!(found.matches[0].end, CodePos::new(1, 6));
+        }
     }
 }
