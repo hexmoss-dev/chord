@@ -91,7 +91,7 @@ test -x %{buildroot}%{_bindir}/chord
 %license LICENSE
 %license LICENSE.dependencies
 %license cargo-vendor.txt
-%doc README.md
+%doc README.md docs
 %{_bindir}/chord
 %{_datadir}/applications/%{app_id}.desktop
 %{_metainfodir}/%{app_id}.metainfo.xml
@@ -101,4 +101,4 @@ test -x %{buildroot}%{_bindir}/chord
 %changelog
 * Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
 - Switch application ID to io.github.meridian_de.chord
-- Build with cargo-rpm-macros against Meridian 0.3.0 crates, syntect, and Fluent catalogs
+- Build with cargo-rpm-macros against Meridian crates, syntect, and Fluent catalogs
