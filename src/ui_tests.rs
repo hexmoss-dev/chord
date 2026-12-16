@@ -694,3 +694,149 @@ fn large_file_search_windows_highlights_debounces_edits_and_skips_noop_updates()
         WindowGeometry::new(900.0, 640.0),
     )));
 }
+
+#[test]
+fn quit_with_multiple_unsaved_windows_closes_discarded_window_without_clearing_dirty_state() {
+    let mut app = launch_app();
+    let win1 = app.with(|state| state.main_window().id);
+    app.type_into("Document Editor", "unsaved one");
+
+    app.send(Message::NewWindow);
+    let win2 = app.with(|state| state.windows_list()[1].id);
+    app.with(|state| {
+        state
+            .window(win2)
+            .unwrap()
+            .active_document()
+            .unwrap()
+            .handle
+            .insert("unsaved two");
+    });
+
+    app.send(Message::RequestQuit);
+    assert!(app.shows("Save Changes?"));
+    assert!(app.with(|state| state.window(win1).unwrap().pending_close.is_some()));
+
+    app.send(Message::DiscardPendingClose(win1));
+    assert!(app.with(|state| state.window(win1).is_none()));
+    assert!(app.with(|state| state.window(win2).unwrap().pending_close.is_some()));
+
+    app.send(Message::CancelPendingClose(win2));
+    assert!(!app.closed());
+    assert_eq!(app.window_count(), 1);
+    assert!(app.with(|state| {
+        state
+            .window(win2)
+            .unwrap()
+            .active_document()
+            .unwrap()
+            .is_modified()
+    }));
+}
+
+#[test]
+fn find_next_after_closing_search_and_editing_refreshes_stale_matches() {
+    let mut app = launch_app();
+    app.type_into("Document Editor", "alpha one\nalpha two\n");
+
+    app.shortcut("<Control>f");
+    app.type_into("Find", "alpha");
+    assert!(app.shows("1 of 2"));
+
+    app.send(Message::CloseSearch(WindowId(1)));
+    let doc_id = app.with(|state| state.main_window().active_document().unwrap().id);
+    app.with(|state| {
+        let doc = state.main_window().active_document().unwrap();
+        doc.handle
+            .replace_range(CodePos::new(0, 0), CodePos::new(0, 5), "zzzzzzzzzz");
+        doc.handle.set_cursor(0, 0);
+    });
+    app.send(Message::BufferChanged(WindowId(1), doc_id));
+
+    app.shortcut("<Control>g");
+    assert_eq!(
+        app.with(|state| {
+            state
+                .main_window()
+                .active_document()
+                .unwrap()
+                .handle
+                .selected_text()
+        })
+        .as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(
+        app.with(|state| {
+            state
+                .main_window()
+                .active_document()
+                .unwrap()
+                .handle
+                .cursor_line_col()
+        }),
+        (2, 6)
+    );
+}
+
+#[test]
+fn undo_after_replace_and_cursor_return_after_goto_trigger_rebuilds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("track.txt");
+    fs::write(&path, "alpha\nbeta\ngamma\n").unwrap();
+
+    let app = launch_app();
+    let mut probe = ChordApp::new(app.sender(), Config::default(), false);
+    assert!(probe.update_changed(Message::OpenTargets(vec![OpenTarget::Path(path)])));
+    let win_id = probe.main_window().id;
+    let doc_id = probe.main_window().active_document().unwrap().id;
+
+    assert!(probe.update_changed(Message::ShowFind(win_id, true)));
+    assert!(probe.update_changed(Message::SearchQueryChanged(win_id, "alpha".to_owned())));
+    assert!(probe.update_changed(Message::ReplaceTextChanged(win_id, "omega".to_owned())));
+    assert!(probe.update_changed(Message::ReplaceAll(win_id)));
+    assert!(probe.main_window().active_document().unwrap().is_modified());
+
+    assert!(probe.update_changed(Message::CloseSearch(win_id)));
+    assert!(probe.main_window().active_document().unwrap().handle.undo());
+    assert!(
+        probe.update_changed(Message::BufferChanged(win_id, doc_id)),
+        "undoing back to saved state after Replace All must trigger UI rebuild"
+    );
+
+    assert!(probe.update_changed(Message::ShowGoToLine(win_id)));
+    assert!(probe.update_changed(Message::GoToLineInput(win_id, "3:1".to_owned())));
+    assert!(probe.update_changed(Message::GoToLineConfirm(win_id)));
+    assert_eq!(
+        probe
+            .main_window()
+            .active_document()
+            .unwrap()
+            .handle
+            .cursor_line_col(),
+        (3, 1)
+    );
+
+    probe
+        .main_window()
+        .active_document()
+        .unwrap()
+        .handle
+        .set_cursor(0, 0);
+    assert!(
+        probe.update_changed(Message::CursorMoved(win_id, doc_id)),
+        "returning cursor to (1, 1) after Go to Line must trigger UI rebuild"
+    );
+}
+
+#[test]
+fn normalize_path_deduplicates_bare_relative_nonexistent_filename() {
+    let cwd = fs::canonicalize(".").unwrap();
+    let bare = std::path::PathBuf::from("chord-bare-relative-nonexistent.txt");
+    let full = cwd.join(&bare);
+
+    let mut app = launch_app();
+    app.send(Message::OpenTargets(vec![OpenTarget::Path(bare)]));
+    app.send(Message::OpenTargets(vec![OpenTarget::Path(full)]));
+    assert_eq!(app.with(|state| state.main_window().tabs.len()), 1);
+}

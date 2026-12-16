@@ -195,10 +195,28 @@ pub fn replace_match_with_compiled(
     params: &SearchParams,
     compiled: Option<&Regex>,
 ) -> Option<CodePos> {
-    let expanded = if params.regex {
+    let expanded = if params.regex && replacement.contains('$') {
         let regex = compiled?;
-        let slice = handle.with_buffer(|buffer| slice_range(buffer, target.start, target.end));
-        regex.replace(&slice, replacement).into_owned()
+        handle.with_buffer(|buffer| {
+            let mut out = String::new();
+            if target.start.line == target.end.line && is_single_line_pattern(&params.query) {
+                let line = buffer.line(target.start.line).unwrap_or("");
+                push_expanded_regex(
+                    regex,
+                    line,
+                    target.start.col,
+                    target.end.col,
+                    replacement,
+                    &mut out,
+                );
+            } else {
+                let (joined, offsets) = normalized_text_and_offsets(buffer);
+                let start = offsets[target.start.line] + target.start.col;
+                let end = offsets[target.end.line] + target.end.col;
+                push_expanded_regex(regex, &joined, start, end, replacement, &mut out);
+            }
+            out
+        })
     } else {
         replacement.to_owned()
     };
@@ -252,8 +270,7 @@ pub fn replace_all_with_compiled(
             continue;
         }
         rebuilt.push_str(&joined[cursor..start]);
-        let expanded = regex.replace(&joined[start..end], replacement);
-        rebuilt.push_str(&expanded);
+        push_expanded_regex(regex, &joined, start, end, replacement, &mut rebuilt);
         cursor = end;
     }
     rebuilt.push_str(&joined[cursor..span_end]);
@@ -261,32 +278,23 @@ pub fn replace_all_with_compiled(
     matches.len()
 }
 
-fn slice_range(buffer: &CodeBuffer, start: CodePos, end: CodePos) -> String {
-    if start.line == end.line {
-        return buffer
-            .line(start.line)
-            .and_then(|line| line.get(start.col..end.col))
-            .unwrap_or("")
-            .to_owned();
+fn push_expanded_regex(
+    regex: &Regex,
+    haystack: &str,
+    start: usize,
+    end: usize,
+    replacement: &str,
+    out: &mut String,
+) {
+    if let Some(caps) = regex.captures_at(haystack, start)
+        && caps
+            .get(0)
+            .is_some_and(|found| found.start() == start && found.end() == end)
+    {
+        caps.expand(replacement, out);
+    } else {
+        out.push_str(replacement);
     }
-    let mut out = String::new();
-    for idx in start.line..=end.line {
-        if idx > start.line {
-            out.push('\n');
-        }
-        let Some(line) = buffer.line(idx) else {
-            continue;
-        };
-        let slice = if idx == start.line {
-            line.get(start.col..).unwrap_or("")
-        } else if idx == end.line {
-            line.get(..end.col).unwrap_or("")
-        } else {
-            line
-        };
-        out.push_str(slice);
-    }
-    out
 }
 
 /// Returns the index of the match exactly matching `selection`, if any.
@@ -489,5 +497,48 @@ mod tests {
             assert_eq!(found.matches[0].start, CodePos::new(0, 0));
             assert_eq!(found.matches[0].end, CodePos::new(1, 6));
         }
+    }
+
+    #[test]
+    fn regex_replace_preserves_surrounding_context_for_assertions() {
+        let params = SearchParams {
+            query: r"\B(foo)".to_owned(),
+            case_sensitive: true,
+            whole_word: false,
+            regex: true,
+        };
+
+        let single_plain = CodeEditorHandle::from_str("barfoo foo");
+        let found = single_plain.with_buffer(|buf| find_all(buf, &params));
+        assert_eq!(found.matches.len(), 1);
+        let compiled = compile_regex(&params).unwrap();
+        let end = replace_match_with_compiled(
+            &single_plain,
+            found.matches[0],
+            "baz",
+            &params,
+            Some(&compiled),
+        );
+        assert!(end.is_some());
+        assert_eq!(single_plain.text(), "barbaz foo");
+
+        let single_capture = CodeEditorHandle::from_str("barfoo foo");
+        let found = single_capture.with_buffer(|buf| find_all(buf, &params));
+        let end = replace_match_with_compiled(
+            &single_capture,
+            found.matches[0],
+            "[$1]",
+            &params,
+            Some(&compiled),
+        );
+        assert!(end.is_some());
+        assert_eq!(single_capture.text(), "bar[foo] foo");
+
+        let multi = CodeEditorHandle::from_str("barfoo foo quxfoo");
+        let found = multi.with_buffer(|buf| find_all(buf, &params));
+        assert_eq!(found.matches.len(), 2);
+        let count = replace_all_matches(&multi, &found.matches, "[$1]", &params);
+        assert_eq!(count, 2);
+        assert_eq!(multi.text(), "bar[foo] foo qux[foo]");
     }
 }
