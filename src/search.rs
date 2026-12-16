@@ -397,7 +397,7 @@ mod tests {
                 },
             )
         });
-        assert!(invalid.matches.is_empty());
+        assert_eq!(invalid.matches, Vec::new());
         assert!(invalid.regex_error.is_some());
 
         let params = SearchParams {

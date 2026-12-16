@@ -255,8 +255,8 @@ impl HighlightCacheState {
 
     fn first_dirty_line(&self, buffer: &CodeBuffer, limit: usize) -> usize {
         let shared = self.line_versions.len().min(limit);
-        for idx in 0..shared {
-            if buffer.line_version(idx).unwrap_or(0) != self.line_versions[idx] {
+        for (idx, &recorded) in self.line_versions.iter().enumerate().take(shared) {
+            if buffer.line_version(idx).unwrap_or(0) != recorded {
                 return idx;
             }
         }
@@ -271,8 +271,14 @@ impl HighlightCacheState {
     ) -> (usize, Option<usize>) {
         let mut last_dirty_vis = dirty_from;
         let vis_limit = self.line_versions.len().min(visible_end);
-        for idx in (dirty_from + 1)..vis_limit {
-            if buffer.line_version(idx).unwrap_or(0) != self.line_versions[idx] {
+        for (idx, &recorded) in self
+            .line_versions
+            .iter()
+            .enumerate()
+            .take(vis_limit)
+            .skip(dirty_from + 1)
+        {
+            if buffer.line_version(idx).unwrap_or(0) != recorded {
                 last_dirty_vis = idx;
             }
         }
@@ -1045,21 +1051,21 @@ mod tests {
         let rust = SyntectHighlighter::for_document(Some(Path::new("lib.rs")), None);
         let dark_spans = rust.highlight_line(0, "pub fn answer() -> u32 { 42 }", true);
         let light_spans = rust.highlight_line(0, "pub fn answer() -> u32 { 42 }", false);
-        assert!(!dark_spans.is_empty());
-        assert!(!light_spans.is_empty());
+        assert_ne!(dark_spans, Vec::new());
+        assert_ne!(light_spans, Vec::new());
         assert_ne!(dark_spans, light_spans);
 
         let markdown = SyntectHighlighter::for_document(Some(Path::new("doc.md")), None);
         let md_spans = markdown.highlight_line(0, "# Heading with **bold**", true);
-        assert!(!md_spans.is_empty());
+        assert_ne!(md_spans, Vec::new());
 
         let makefile = SyntectHighlighter::for_document(Some(Path::new("Makefile")), None);
         let make_spans = makefile.highlight_line(0, "all: build", true);
-        assert!(!make_spans.is_empty());
+        assert_ne!(make_spans, Vec::new());
 
         let plain = SyntectHighlighter::for_document(None, Some("plain words"));
         let plain_spans = plain.highlight_line(0, "plain words", true);
-        assert!(plain_spans.is_empty());
+        assert_eq!(plain_spans, Vec::new());
     }
 
     #[test]
@@ -1115,10 +1121,9 @@ mod tests {
 
         rust.prepare(&buffer, 240..280, true);
         assert_eq!(rust.generation(), gen_after_down);
-        assert!(
-            !rust
-                .highlight_line(250, buffer.line(250).unwrap(), true)
-                .is_empty()
+        assert_ne!(
+            rust.highlight_line(250, buffer.line(250).unwrap(), true),
+            Vec::new()
         );
     }
 
@@ -1260,6 +1265,6 @@ mod tests {
     fn oversized_minified_line_is_skipped_safely() {
         let huge = "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 128);
         let hl = SyntectHighlighter::for_document(Some(Path::new("bundle.js")), None);
-        assert!(hl.highlight_line(0, &huge, true).is_empty());
+        assert_eq!(hl.highlight_line(0, &huge, true), Vec::new());
     }
 }
