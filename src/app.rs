@@ -827,11 +827,7 @@ impl ChordApp {
             }
             PendingClose::Window => self.remove_window_entry(win_id, true),
             PendingClose::QuitAll => {
-                if let Some(win) = self.window_mut(win_id) {
-                    for doc in &win.tabs {
-                        doc.handle.mark_saved();
-                    }
-                }
+                self.remove_window_entry(win_id, true);
                 self.request_quit();
             }
         }
@@ -1065,7 +1061,12 @@ impl ChordApp {
 
     fn update_preferences(&mut self, message: Message) {
         match message {
-            Message::OpenPreferences(win_id) => self.preferences_window = Some(win_id),
+            Message::OpenPreferences(win_id) => {
+                if self.preferences_window != Some(win_id) {
+                    self.font_search.clear();
+                }
+                self.preferences_window = Some(win_id);
+            }
             Message::ClosePreferences => {
                 let target = self.preferences_window.take();
                 self.font_search.clear();
@@ -1149,9 +1150,9 @@ impl ChordApp {
                     .and_then(|state| parse_line_col(&state.input));
                 if let Some((line, col)) = target
                     && let Some(win) = self.window_mut(win_id)
-                    && let Some(doc) = win.active_document()
+                    && let Some(doc) = win.active_document_mut()
                 {
-                    doc.handle.go_to_line(line, col.unwrap_or(1));
+                    doc.go_to_line(line, col.unwrap_or(1));
                 }
                 self.focus_active_editor(win_id);
             }
@@ -2057,11 +2058,14 @@ fn attach_view_and_window_shortcuts(body: Body<Message>, win_id: WindowId) -> Bo
 
 fn normalize_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| {
-        if let Some(parent) = path.parent()
-            && let Some(name) = path.file_name()
-            && let Ok(canon_parent) = fs::canonicalize(parent)
-        {
-            return canon_parent.join(name);
+        if let Some(name) = path.file_name() {
+            let parent = path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.join(name);
+            }
         }
         path.to_path_buf()
     })

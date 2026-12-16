@@ -584,17 +584,40 @@ impl Document {
         self.search.open && self.search.matches.len() > HIGHLIGHT_WINDOW_THRESHOLD
     }
 
+    pub fn go_to_line(&mut self, line: usize, col: usize) {
+        self.handle.go_to_line(line, col);
+        self.last_cursor_line_col = self.handle.cursor_line_col();
+        let _ = self.sync_search_selection();
+    }
+
+    fn sync_tracking(&mut self) {
+        self.last_modified = self.handle.is_modified();
+        self.last_cursor_line_col = self.handle.cursor_line_col();
+    }
+
+    fn ensure_search_current(&mut self) {
+        if self.search.params.query.is_empty() {
+            return;
+        }
+        if self.search.buffer_version == self.handle.version() {
+            let _ = self.sync_search_selection();
+        } else {
+            self.refresh_search();
+        }
+    }
+
     pub fn select_match_at(&mut self, index: usize) {
         let Some(found) = self.search.matches.get(index).copied() else {
             return;
         };
         self.handle.set_selection(found.start, found.end);
+        self.last_cursor_line_col = self.handle.cursor_line_col();
         self.search.active_match = Some(index);
         let _ = self.sync_highlight_window();
     }
 
     pub fn find_next(&mut self) {
-        let _ = self.sync_search_selection();
+        self.ensure_search_current();
         let cursor = self.handle.cursor();
         let selection = self.handle.selection();
         if let Some(index) = search::next_match_index(&self.search.matches, cursor, selection) {
@@ -603,7 +626,7 @@ impl Document {
     }
 
     pub fn find_previous(&mut self) {
-        let _ = self.sync_search_selection();
+        self.ensure_search_current();
         let cursor = self.handle.cursor();
         let selection = self.handle.selection();
         if let Some(index) = search::prev_match_index(&self.search.matches, cursor, selection) {
@@ -612,7 +635,7 @@ impl Document {
     }
 
     pub fn replace_current(&mut self) {
-        let _ = self.sync_search_selection();
+        self.ensure_search_current();
         let compiled = self.search.compiled_regex().ok().flatten().cloned();
         if let Some(index) = self.search.active_match
             && let Some(target) = self.search.matches.get(index).copied()
@@ -625,6 +648,8 @@ impl Document {
             )
         {
             self.handle.set_cursor(end.line, end.col);
+            self.sync_tracking();
+            let _ = self.refresh_highlighter_if_first_line_changed();
             self.refresh_search();
             self.find_next();
             return;
@@ -633,7 +658,7 @@ impl Document {
     }
 
     pub fn replace_all(&mut self) -> usize {
-        let _ = self.sync_search_selection();
+        self.ensure_search_current();
         let compiled = self.search.compiled_regex().ok().flatten().cloned();
         let count = search::replace_all_with_compiled(
             &self.handle,
@@ -642,6 +667,8 @@ impl Document {
             &self.search.params,
             compiled.as_ref(),
         );
+        self.sync_tracking();
+        let _ = self.refresh_highlighter_if_first_line_changed();
         self.refresh_search();
         count
     }
