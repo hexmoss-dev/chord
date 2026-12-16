@@ -615,7 +615,7 @@ fn large_file_search_windows_highlights_debounces_edits_and_skips_noop_updates()
         assert_eq!(doc.search.matches.len(), 5_000);
         assert!(doc.uses_windowed_highlights());
         let (visible_slice, active) = doc.visible_search_highlights();
-        assert!(!visible_slice.is_empty());
+        assert_ne!(visible_slice, Vec::new());
         assert!(visible_slice.len() < HIGHLIGHT_WINDOW_THRESHOLD * 2);
         assert!(active.is_some());
     });
