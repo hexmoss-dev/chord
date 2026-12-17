@@ -47,6 +47,23 @@
     <control>keyboard</control>
     <control>pointing</control>
   </supports>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/meridian-de/chord/v0.2.0/data/screenshots/editor.png</image>
+      <caption>Edit files in tabs with syntax highlighting, line numbers, and alternating-line shading</caption>
+      <caption xml:lang="uk">Редагування файлів у вкладках із підсвічуванням синтаксису, номерами рядків і затіненням через рядок</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/meridian-de/chord/v0.2.0/data/screenshots/find-replace.png</image>
+      <caption>Find and replace as you type with match highlights and regular expressions</caption>
+      <caption xml:lang="uk">Пошук і заміна під час введення з підсвічуванням збігів і регулярними виразами</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/meridian-de/chord/v0.2.0/data/screenshots/preferences.png</image>
+      <caption>Configure monospace font, display options, and indentation in Preferences</caption>
+      <caption xml:lang="uk">Налаштування моноширинного шрифту, вигляду й відступів у параметрах</caption>
+    </screenshot>
+  </screenshots>
   <releases>
     <release version="0.1.0" date="2026-09-27">
       <description>
