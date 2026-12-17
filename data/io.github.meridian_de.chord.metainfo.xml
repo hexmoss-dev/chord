@@ -65,6 +65,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.1" date="2026-12-17">
+      <description>
+        <p>Built against desktop toolkit libraries 0.6.0 with refreshed window rendering, widget styling, and layout behavior.</p>
+        <p xml:lang="uk">Зібрано з бібліотеками набору інструментів робочого столу 0.6.0 з оновленим відтворенням вікон, оформленням віджетів і компонуванням.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-17">
       <description>
         <p>Rebuilt Chord on the Meridian desktop toolkit with multi-tab editing and window detachment, syntax highlighting across common programming and configuration languages, live regular-expression find and replace, line and column jump, external disk-change alerts, font and display preferences, and English and Ukrainian localization.</p>
