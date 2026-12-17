@@ -4,7 +4,7 @@
 
 Name:           chord
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Edit text files
 
@@ -99,6 +99,9 @@ test -x %{buildroot}%{_bindir}/chord
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.2.0-1
+- Release 0.2.0 against Meridian 0.5.0 crates
+
 * Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
 - Switch application ID to io.github.meridian_de.chord
 - Build with cargo-rpm-macros against Meridian crates, syntect, and Fluent catalogs

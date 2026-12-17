@@ -65,6 +65,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.0" date="2026-12-17">
+      <description>
+        <p>Rebuilt Chord on the Meridian desktop toolkit with multi-tab editing and window detachment, syntax highlighting across common programming and configuration languages, live regular-expression find and replace, line and column jump, external disk-change alerts, font and display preferences, and English and Ukrainian localization.</p>
+        <p xml:lang="uk">Перебудовано Chord на базі набору інструментів робочого столу Meridian із редагуванням у вкладках і винесенням вкладок в окремі вікна, підсвічуванням синтаксису поширених мов програмування та конфігурації, пошуком і заміною з регулярними виразами під час введення, переходом до рядка й стовпчика, сповіщеннями про зовнішні зміни файлів, параметрами шрифту й вигляду та англійською й українською локалізацією.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-09-27">
       <description>
         <p>The first release: tabs, syntax coloring, find and replace, going to a line, a warning when a file changes on disk, and the preferences for the font, the display, and indentation.</p>
