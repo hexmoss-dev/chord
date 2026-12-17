@@ -48,10 +48,9 @@
     <control>pointing</control>
   </supports>
   <releases>
-    <release version="0.1.0" date="2026-12-13">
+    <release version="0.1.0" date="2026-09-27">
       <description>
-        <p>First release of Chord for the Meridian desktop on meridian-toolkit with multi-tab editing, syntect syntax highlighting, live find and replace, line and column jump, external disk-change detection, preferences, and English and Ukrainian localization.</p>
-        <p xml:lang="uk">Перший випуск Chord для робочого столу Meridian на базі meridian-toolkit із вкладками, підсвічуванням синтаксису через syntect, пошуком і заміною на льоту, переходом до рядка й стовпчика, виявленням змін на диску, параметрами та англійською й українською локалізацією.</p>
+        <p>The first release: tabs, syntax coloring, find and replace, going to a line, a warning when a file changes on disk, and the preferences for the font, the display, and indentation.</p>
       </description>
     </release>
   </releases>
