@@ -2,6 +2,8 @@
 
 Chord is the text editor of the Meridian desktop, written in Rust on `meridian-toolkit` and `syntect`. It opens files in tabs, highlights syntax across common programming and configuration languages, and preserves each file's UTF-8 encoding (including UTF-8 BOM) and line endings (`LF` and `CRLF`).
 
+![Chord editing Rust source code across three tabs with syntax highlighting and line numbers](data/screenshots/editor.png)
+
 Find and replace works as you type with case sensitivity, whole words, and regular expressions; `Ctrl+L` jumps to a line or a `line:column` target such as `12:4`. Tabs can be reordered, dragged between windows, or detached into independent windows, and dragging files onto a window opens them as tabs. When an open file changes on disk, a banner above the editor offers to reload it, and saving over an external change asks before overwriting. A path passed on the command line that does not exist yet opens empty and is created on save. Makefiles always use tabs regardless of the spaces preference. Text uses the system monospace font or one chosen in Preferences, follows the desktop light or dark style, zooms with `Ctrl++`, `Ctrl+-`, and `Ctrl+0`, and shades alternating lines.
 
 ## Packages
