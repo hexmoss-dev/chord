@@ -253,7 +253,7 @@ fn build_find_rows(win_id: WindowId, doc: &Document, narrow: bool) -> Vec<View<M
     );
     let replace_toggle = icon_button("edit-find-replace-symbolic", tr!("action-toggle-replace"))
         .small()
-        .toggled(search.replace_open)
+        .active(search.replace_open)
         .on_press(Message::ToggleReplaceBar(win_id));
     let close_btn = icon_button("window-close-symbolic", tr!("action-close-search"))
         .flat()
@@ -348,14 +348,13 @@ fn toggle_pill(
     active: bool,
     on_press: Message,
 ) -> Button<Message> {
-    let btn = button(caption)
+    button(caption)
         .small()
         .min_size(TOGGLE_PILL_MIN_WIDTH, 28.0)
         .tooltip(accessible.clone())
         .accessible_name(accessible)
-        .toggled(active)
-        .on_press(on_press);
-    if active { btn.suggested() } else { btn }
+        .active(active)
+        .on_press(on_press)
 }
 
 fn match_count_label(doc: &Document) -> String {
