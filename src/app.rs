@@ -1177,6 +1177,7 @@ impl ChordApp {
             .map(|drag| drag.at.1);
         let content = views::build_editor_area(window, &self.config, self.zoom);
         let mut page = Page::new(content)
+            .key("editor")
             .leading(
                 icon_button("document-open-symbolic", tr!("action-open"))
                     .on_press(Message::ChooseFiles(win_id)),
@@ -1204,7 +1205,13 @@ impl ChordApp {
                 )
                 .action(
                     icon_button("edit-find-symbolic", tr!("action-find"))
-                        .on_press(Message::ShowFind(win_id, false)),
+                        .active(doc.search.open)
+                        .on_press(if doc.search.open {
+                            Message::CloseSearch(win_id)
+                        } else {
+                            Message::ShowFind(win_id, false)
+                        })
+                        .key(("find-toggle", win_id.0)),
                 );
         } else {
             page = page.title(tr!("app-name"));
