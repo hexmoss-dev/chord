@@ -4,7 +4,7 @@
 
 Name:           chord
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Edit text files
 
@@ -99,6 +99,10 @@ test -x %{buildroot}%{_bindir}/chord
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Fri Dec 18 2026 sachesi <xsachesi@pm.me> - 0.2.2-1
+- Release 0.2.2 against meridian-toolkit 0.6.1 crates
+- Use active toggle styling on search bar controls and toggle toolbar Find state
+
 * Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.2.1-1
 - Release 0.2.1 against meridian-toolkit 0.6.0 crates
 

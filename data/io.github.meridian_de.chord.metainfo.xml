@@ -65,6 +65,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.2" date="2026-12-18">
+      <description>
+        <p>Active search bar toggles and the toolbar Find button show soft accent styling and toggled accessibility state, and pressing the toolbar Find button toggles search closed on meridian-toolkit 0.6.1.</p>
+        <p xml:lang="uk">Активні перемикачі панелі пошуку та кнопка пошуку на панелі інструментів використовують м'яке акцентне підсвічування й стан перемикача доступності, а повторне натискання кнопки пошуку закриває панель на базі meridian-toolkit 0.6.1.</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-17">
       <description>
         <p>Built against desktop toolkit libraries 0.6.0 with refreshed window rendering, widget styling, and layout behavior.</p>
