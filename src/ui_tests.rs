@@ -840,3 +840,21 @@ fn normalize_path_deduplicates_bare_relative_nonexistent_filename() {
     app.send(Message::OpenTargets(vec![OpenTarget::Path(full)]));
     assert_eq!(app.with(|state| state.main_window().tabs.len()), 1);
 }
+
+#[test]
+fn toolbar_find_button_toggles_search_and_reports_active_state() {
+    use meridian_toolkit::{CheckState, Role};
+
+    let mut app = launch_app();
+    assert_eq!(app.check_state("Find"), Some(CheckState::Unchecked));
+    assert!(app.drawn_background_of_key(("find-toggle", 1u64)).is_none());
+
+    app.press_as(Role::Button, "Find");
+    assert!(app.with(|state| state.main_window().active_document().unwrap().search.open));
+    assert!(app.drawn_background_of_key(("find-toggle", 1u64)).is_some());
+
+    app.press_as(Role::Button, "Find");
+    assert!(!app.with(|state| state.main_window().active_document().unwrap().search.open));
+    assert_eq!(app.check_state("Find"), Some(CheckState::Unchecked));
+    assert!(app.drawn_background_of_key(("find-toggle", 1u64)).is_none());
+}
