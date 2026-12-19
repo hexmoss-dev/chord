@@ -526,25 +526,42 @@ impl Document {
         match_changed | self.sync_highlight_window()
     }
 
-    /// Ensures `search.highlight_window` covers the visible viewport and active match.
+    /// Ensures `search.highlight_window` covers the current visible viewport.
     pub fn sync_highlight_window(&mut self) -> bool {
-        if !self.search.open || self.search.matches.len() <= HIGHLIGHT_WINDOW_THRESHOLD {
+        if !self.uses_windowed_highlights() {
             let had = !self.search.highlight_window.is_empty();
             self.search.highlight_window = 0..0;
             return had;
         }
-        let visible = self.handle.visible_line_range();
         let line_count = self.handle.line_count();
-        let focus_line = self
-            .search
-            .active_match
-            .and_then(|idx| self.search.matches.get(idx))
-            .map_or_else(|| self.handle.cursor().line, |found| found.start.line);
-        let target = if visible.start <= focus_line && focus_line < visible.end {
-            visible
+        let visible = self.handle.visible_line_range();
+        let start = visible.start.min(line_count);
+        let end = visible.end.max(start.saturating_add(1)).min(line_count);
+        self.expand_highlight_window_for(start..end, line_count)
+    }
+
+    fn sync_highlight_window_for_match(&mut self, found: CodeMatch) -> bool {
+        if !self.uses_windowed_highlights() {
+            let had = !self.search.highlight_window.is_empty();
+            self.search.highlight_window = 0..0;
+            return had;
+        }
+        let line_count = self.handle.line_count();
+        let visible = self.handle.visible_line_range();
+        let match_end = found.end.line.saturating_add(1).min(line_count);
+        let match_start = found.start.line.min(match_end);
+        let target = if visible.start <= match_start && match_start < visible.end {
+            visible.start.min(match_start)..visible.end.max(match_end).min(line_count)
         } else {
-            focus_line..focus_line.saturating_add(1).min(line_count)
+            match_start..match_end.max(match_start.saturating_add(1)).min(line_count)
         };
+        self.expand_highlight_window_for(target, line_count)
+    }
+
+    fn expand_highlight_window_for(&mut self, target: Range<usize>, line_count: usize) -> bool {
+        if line_count == 0 || target.is_empty() {
+            return false;
+        }
         let cur = &self.search.highlight_window;
         if !cur.is_empty() && cur.start <= target.start && target.end <= cur.end {
             return false;
@@ -556,6 +573,12 @@ impl Document {
             .min(line_count);
         self.search.highlight_window = start..end;
         true
+    }
+
+    pub fn invalidate_highlight_window(&mut self) {
+        if self.uses_windowed_highlights() {
+            self.search.highlight_window = 0..0;
+        }
     }
 
     /// Returns the search match slice and remapped active index for the editor view.
@@ -613,7 +636,7 @@ impl Document {
         self.handle.set_selection(found.start, found.end);
         self.last_cursor_line_col = self.handle.cursor_line_col();
         self.search.active_match = Some(index);
-        let _ = self.sync_highlight_window();
+        let _ = self.sync_highlight_window_for_match(found);
     }
 
     pub fn find_next(&mut self) {
