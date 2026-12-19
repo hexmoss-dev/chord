@@ -20,7 +20,7 @@ Right-clicking a tab opens a menu to move it to a new window, close other tabs, 
 
 Chord highlights syntax across common programming and configuration languages using `syntect`, following the desktop light or dark style. It preserves each file's UTF-8 encoding (including UTF-8 BOM) and line endings (`LF` or `CRLF`). If a file contains bytes that are not valid UTF-8, Chord opens it with replacement characters and shows a warning banner noting that saving writes them as shown.
 
-Makefiles always use tabs regardless of the spaces preference. The status bar displays the cursor line and column, active indentation (`Spaces` or `Tabs` and width), and current zoom percentage.
+Makefiles always use tabs regardless of the spaces preference. Long lines wrap to the editor width by default, and word wrap can be toggled from the window menu or Preferences. The status bar displays the cursor line and column, active indentation (`Spaces` or `Tabs` and width), and current zoom percentage.
 
 ## Find, replace, and go to line
 
