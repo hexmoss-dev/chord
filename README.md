@@ -35,6 +35,6 @@ Building requires Rust 1.92 or newer, `just`, `gcc`, and development packages fo
 - [Using Chord](docs/usage.md), with editing features, preferences, and keyboard shortcuts
 - [Contributing](CONTRIBUTING.md)
 
-The interface is available in English and Ukrainian.
+The interface is available in English, Russian, and Ukrainian.
 
 GPL-3.0-or-later.
