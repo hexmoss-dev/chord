@@ -858,3 +858,56 @@ fn toolbar_find_button_toggles_search_and_reports_active_state() {
     assert_eq!(app.check_state("Find"), Some(CheckState::Unchecked));
     assert!(app.drawn_background_of_key(("find-toggle", 1u64)).is_none());
 }
+
+fn active_handle(app: &AppDriver<ChordApp>) -> CodeEditorHandle {
+    app.with(|state| {
+        state
+            .main_window()
+            .active_document()
+            .unwrap()
+            .handle
+            .clone()
+    })
+}
+
+#[test]
+fn long_line_wraps_by_default_maps_clicks_and_reflows_on_resize() {
+    let mut app = AppDriver::with_size(420.0, 260.0, |sender| {
+        ChordApp::new(sender, Config::default(), false).with_test_fonts(test_fonts())
+    });
+    assert!(app.with(|state| state.config().word_wrap));
+    let handle = active_handle(&app);
+    handle.load_text(&"alpha beta gamma delta epsilon zeta eta theta ".repeat(35));
+    app.resize(420.0, 260.0);
+
+    app.scroll(80.0);
+    let scrolled = handle.scroll_offset();
+    assert!(scrolled.0.abs() < f32::EPSILON);
+    assert!(
+        scrolled.1 > 40.0,
+        "long single line must wrap and scroll vertically by default, got {scrolled:?}"
+    );
+
+    app.scroll(-200.0);
+    app.click_at(120.0, 72.0);
+    let (line_top, col_top) = handle.cursor_line_col();
+    app.click_at(120.0, 132.0);
+    let (line_lower, col_lower) = handle.cursor_line_col();
+    assert_eq!((line_top, line_lower), (1, 1));
+    assert!(col_lower > col_top + 15);
+
+    app.drag_pointer((100.0, 72.0), (180.0, 132.0));
+    let selected = handle.selected_text().expect("multi-row wrapped selection");
+    assert!(selected.len() > 20 && !selected.contains('\n'));
+
+    app.send(Message::ToggleLineNumbers);
+    app.scroll(60.0);
+    app.resize(1600.0, 700.0);
+    assert!(handle.scroll_offset().1.abs() < f32::EPSILON);
+
+    app.resize(420.0, 260.0);
+    app.send(Message::ToggleWordWrap);
+    handle.set_scroll_offset(120.0, 0.0);
+    app.resize(420.0, 260.0);
+    assert!(handle.scroll_offset().0 > 50.0);
+}
