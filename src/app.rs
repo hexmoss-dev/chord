@@ -178,7 +178,10 @@ impl EditorWindow {
         let prev_edge = self.window_state.fullscreen || self.window_state.maximized;
         let next_edge = geom.state.fullscreen || geom.state.maximized;
         self.window_state = geom.state;
-        needs_rebuild || (self.drop_hover && prev_edge != next_edge)
+        let highlight_changed = self
+            .active_document_mut()
+            .is_some_and(Document::sync_highlight_window);
+        needs_rebuild || highlight_changed || (self.drop_hover && prev_edge != next_edge)
     }
 
     fn unsaved_names(&self, pending: &PendingClose) -> Vec<String> {
@@ -409,6 +412,26 @@ impl ChordApp {
                 doc.apply_editor_settings(&self.config);
             }
         }
+    }
+
+    fn invalidate_all_highlight_windows(&mut self) {
+        for window in &mut self.windows {
+            for doc in &mut window.tabs {
+                doc.invalidate_highlight_window();
+            }
+        }
+    }
+
+    fn activate_switched_tab(&mut self, win_id: WindowId) {
+        if let Some(doc) = self
+            .window_mut(win_id)
+            .and_then(EditorWindow::active_document_mut)
+        {
+            doc.invalidate_highlight_window();
+        }
+        self.active_window = Some(win_id);
+        self.spawn_disk_poll_for(win_id);
+        self.focus_active_editor(win_id);
     }
 
     fn focus_active_editor(&self, win_id: WindowId) {
@@ -1080,18 +1103,25 @@ impl ChordApp {
                     .map(|name| name.trim().to_owned())
                     .filter(|name| !name.is_empty());
                 self.font_search.clear();
+                self.invalidate_all_highlight_windows();
                 self.persist_if_enabled();
             }
             Message::SetFontSize(points) => {
                 self.config.font_size = points;
                 self.config.sanitize_in_place();
+                self.invalidate_all_highlight_windows();
                 self.persist_if_enabled();
             }
-            Message::ZoomIn => self.zoom = clamp_zoom(self.zoom + ZOOM_STEP),
-            Message::ZoomOut => self.zoom = clamp_zoom(self.zoom - ZOOM_STEP),
-            Message::ZoomReset => self.zoom = 1.0,
+            Message::ZoomIn => self.set_zoom(clamp_zoom(self.zoom + ZOOM_STEP)),
+            Message::ZoomOut => self.set_zoom(clamp_zoom(self.zoom - ZOOM_STEP)),
+            Message::ZoomReset => self.set_zoom(1.0),
             other => self.update_editor_option(&other),
         }
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom;
+        self.invalidate_all_highlight_windows();
     }
 
     fn update_editor_option(&mut self, message: &Message) {
@@ -1102,7 +1132,10 @@ impl ChordApp {
             Message::ToggleHighlightCurrentLine => {
                 self.config.highlight_current_line = !self.config.highlight_current_line;
             }
-            Message::ToggleWordWrap => self.config.word_wrap = !self.config.word_wrap,
+            Message::ToggleWordWrap => {
+                self.config.word_wrap = !self.config.word_wrap;
+                self.invalidate_all_highlight_windows();
+            }
             Message::ToggleShadeAlternateLines => {
                 self.config.shade_alternate_lines = !self.config.shade_alternate_lines;
             }
@@ -1354,9 +1387,7 @@ impl ChordApp {
             return false;
         };
         if changed {
-            self.active_window = Some(win_id);
-            self.spawn_disk_poll_for(win_id);
-            self.focus_active_editor(win_id);
+            self.activate_switched_tab(win_id);
         }
         changed
     }
@@ -1624,9 +1655,7 @@ impl ChordApp {
             false
         };
         if changed {
-            self.active_window = Some(win_id);
-            self.spawn_disk_poll_for(win_id);
-            self.focus_active_editor(win_id);
+            self.activate_switched_tab(win_id);
         }
         changed
     }

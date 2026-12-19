@@ -911,3 +911,62 @@ fn long_line_wraps_by_default_maps_clicks_and_reflows_on_resize() {
     app.resize(420.0, 260.0);
     assert!(handle.scroll_offset().0 > 50.0);
 }
+
+fn active_highlights(app: &AppDriver<ChordApp>) -> (Vec<CodeMatch>, Option<usize>) {
+    app.with(|state| {
+        state
+            .main_window()
+            .active_document()
+            .unwrap()
+            .visible_search_highlights()
+    })
+}
+
+#[test]
+fn search_highlight_window_tracks_scrolled_viewport_and_reflow() {
+    let mut text = String::new();
+    for idx in 0..2_500 {
+        let _ = writeln!(text, "let token_{idx} = token + {idx};");
+    }
+    let mut app = launch_app();
+    let handle = active_handle(&app);
+    handle.load_text(&text);
+    app.resize(960.0, 480.0);
+
+    app.shortcut("<Control>f");
+    app.type_into("Find", "token");
+    app.scroll(22_000.0);
+
+    let visible = handle.visible_line_range();
+    assert!(visible.start > 800);
+    assert_eq!(
+        app.with(|s| s
+            .main_window()
+            .active_document()
+            .unwrap()
+            .search
+            .active_match),
+        Some(0)
+    );
+    let (slice, active) = active_highlights(&app);
+    assert!(slice.iter().any(|m| m.start.line == visible.start));
+    assert!(slice.iter().any(|m| m.start.line + 1 == visible.end));
+    assert_eq!(active, None);
+
+    let win_id = app.with(|state| state.main_window().id);
+    app.send(Message::ToggleSearchCase(win_id));
+    let (slice, _) = active_highlights(&app);
+    assert!(slice.iter().any(|m| m.start.line == visible.start));
+
+    app.send(Message::FindNext(win_id));
+    assert!(handle.visible_line_range().contains(&0));
+    let (slice, active) = active_highlights(&app);
+    assert!(active.is_some());
+    assert!(slice.iter().any(|m| m.start.line == 0));
+
+    app.scroll(22_000.0);
+    app.send(Message::ZoomOut);
+    let after_zoom = handle.visible_line_range();
+    let (slice, _) = active_highlights(&app);
+    assert!(slice.iter().any(|m| m.start.line == after_zoom.start));
+}
