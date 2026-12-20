@@ -491,7 +491,10 @@ impl HighlightCacheState {
         };
         let mut spans = std::mem::take(&mut self.window_spans);
         let mut states = std::mem::take(&mut self.window_states);
-        let drop_prefix = visible.start - prev_start;
+        // Keep up to one checkpoint stride behind the viewport so short reverse
+        // scrolls stay cache hits instead of reparsing from the prior checkpoint.
+        let keep_from = visible.start.saturating_sub(CHECKPOINT_STRIDE);
+        let drop_prefix = keep_from.saturating_sub(prev_start);
         spans.drain(..drop_prefix);
         states.drain(..drop_prefix);
         let added = visible.end - prev_end;
@@ -506,7 +509,7 @@ impl HighlightCacheState {
             &mut spans,
             &mut states,
         );
-        self.window_start = visible.start;
+        self.window_start = prev_start + drop_prefix;
         self.window_spans = spans;
         self.window_states = states;
         self.end_state = Some((visible.end, end));
@@ -527,27 +530,29 @@ impl HighlightCacheState {
         let anchor_idx = (visible.start / CHECKPOINT_STRIDE).min(self.checkpoints.len() - 1);
         let anchor_line = anchor_idx * CHECKPOINT_STRIDE;
         let state = self.checkpoints[anchor_idx].clone();
-        let cap = visible.end - visible.start;
+        // Collect from the checkpoint anchor so line-by-line upward scrolling
+        // hits the cache across the whole checkpoint block instead of reparsing it.
+        let collect_from = anchor_line.min(visible.start);
+        let keep_end = prev_end.min(visible.end + CHECKPOINT_STRIDE);
+        let keep_overlap = keep_end - prev_start;
+        let cap = (prev_start - collect_from) + keep_overlap;
         let mut spans = Vec::with_capacity(cap);
         let mut states = Vec::with_capacity(cap);
         let _ = self.parse_range(
             buffer,
             anchor_line..prev_start,
-            visible.start,
+            collect_from,
             state,
             ctx,
             &mut spans,
             &mut states,
         );
-        let overlap = visible.end - prev_start;
-        spans.extend(self.window_spans.drain(..overlap));
-        states.extend(self.window_states.drain(..overlap));
-        self.window_start = visible.start;
+        spans.extend(self.window_spans.drain(..keep_overlap));
+        states.extend(self.window_states.drain(..keep_overlap));
+        self.window_start = collect_from;
+        self.end_state = states.last().cloned().map(|last| (keep_end, last));
         self.window_spans = spans;
         self.window_states = states;
-        if visible.end < prev_end {
-            self.end_state = None;
-        }
         true
     }
 
@@ -1266,5 +1271,41 @@ mod tests {
         let huge = "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 128);
         let hl = SyntectHighlighter::for_document(Some(Path::new("bundle.js")), None);
         assert_eq!(hl.highlight_line(0, &huge, true), Vec::new());
+    }
+
+    #[test]
+    fn backward_scroll_and_direction_reversals_reuse_checkpoint_prefix_and_end_state() {
+        use std::fmt::Write;
+        let mut source = String::new();
+        for idx in 0..240 {
+            let _ = writeln!(source, "pub fn item_{idx}(x: i32) -> i32 {{ x + {idx} }}");
+        }
+        let buffer = CodeBuffer::from_str(&source);
+        let hl = SyntectHighlighter::for_document(Some(Path::new("scroll.rs")), None);
+
+        hl.prepare(&buffer, 160..200, true);
+        let before_bwd = hl.cache.borrow().parsed_lines;
+        for step in 1..=64 {
+            let start = 160 - step;
+            hl.prepare(&buffer, start..(start + 40), true);
+        }
+        let bwd_parsed = hl.cache.borrow().parsed_lines - before_bwd;
+        assert!(
+            bwd_parsed <= 80,
+            "64 single-line upward scrolls must parse ~1 line per line, got {bwd_parsed}"
+        );
+        assert_window_matches_cold(&hl, &buffer, 96..136, true);
+
+        let before_osc = hl.cache.borrow().parsed_lines;
+        for _ in 0..20 {
+            hl.prepare(&buffer, 95..135, true);
+            hl.prepare(&buffer, 96..136, true);
+        }
+        let osc_parsed = hl.cache.borrow().parsed_lines - before_osc;
+        assert!(
+            osc_parsed <= CHECKPOINT_STRIDE,
+            "up/down oscillation must hit cached prefix and end_state, got {osc_parsed}"
+        );
+        assert_window_matches_cold(&hl, &buffer, 96..136, true);
     }
 }
