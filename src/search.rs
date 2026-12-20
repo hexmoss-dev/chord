@@ -117,7 +117,9 @@ fn is_single_line_pattern(pattern: &str) -> bool {
             let Some(escaped) = next else {
                 return false;
             };
-            if !matches!(escaped, b'd' | b'w' | b'b' | b'B') && !escaped.is_ascii_punctuation() {
+            if !matches!(escaped, b'd' | b'w' | b'b' | b'B' | b'S')
+                && !escaped.is_ascii_punctuation()
+            {
                 return false;
             }
             idx += 2;
@@ -540,5 +542,15 @@ mod tests {
         let count = replace_all_matches(&multi, &found.matches, "[$1]", &params);
         assert_eq!(count, 2);
         assert_eq!(multi.text(), "bar[foo] foo qux[foo]");
+    }
+
+    #[test]
+    fn single_line_pattern_accepts_non_whitespace_and_rejects_multiline_escapes() {
+        assert!(is_single_line_pattern(r"fn \S+_\d+"));
+        assert!(!is_single_line_pattern(r"first[\t- ]second"));
+        assert!(!is_single_line_pattern(r"fn\s+foo"));
+        assert!(!is_single_line_pattern(r"a\Db"));
+        assert!(!is_single_line_pattern(r"a\Wb"));
+        assert!(!is_single_line_pattern(r"a\nb"));
     }
 }
