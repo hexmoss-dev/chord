@@ -1246,8 +1246,6 @@ impl ChordApp {
                         })
                         .key(("find-toggle", win_id.0)),
                 );
-        } else {
-            page = page.title(tr!("app-name"));
         }
 
         if let Some(pinned) = views::build_pinned_header(window, taking_tab, dragged_tab) {
