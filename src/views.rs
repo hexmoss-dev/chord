@@ -226,10 +226,12 @@ fn build_find_rows(win_id: WindowId, doc: &Document, narrow: bool) -> Vec<View<M
     let field_pill = build_find_entry_pill(win_id, doc, narrow);
     let count_view = build_match_count(win_id, doc);
     let prev_btn = icon_button("go-up-symbolic", tr!("action-previous-match"))
+        .flat()
         .small()
         .enabled(has_matches)
         .on_press(Message::FindPrevious(win_id));
     let next_btn = icon_button("go-down-symbolic", tr!("action-next-match"))
+        .flat()
         .small()
         .enabled(has_matches)
         .on_press(Message::FindNext(win_id));
@@ -252,6 +254,7 @@ fn build_find_rows(win_id: WindowId, doc: &Document, narrow: bool) -> Vec<View<M
         Message::ToggleSearchRegex(win_id),
     );
     let replace_toggle = icon_button("edit-find-replace-symbolic", tr!("action-toggle-replace"))
+        .flat()
         .small()
         .active(search.replace_open)
         .on_press(Message::ToggleReplaceBar(win_id));
@@ -316,10 +319,12 @@ fn build_replace_rows(win_id: WindowId, doc: &Document, narrow: bool) -> Vec<Vie
         .focus_within()
         .expand_width();
     let replace_btn = button(tr!("action-replace"))
+        .flat()
         .small()
         .enabled(has_matches)
         .on_press(Message::ReplaceOne(win_id));
     let replace_all_btn = button(tr!("action-replace-all"))
+        .flat()
         .small()
         .enabled(has_matches)
         .on_press(Message::ReplaceAll(win_id));
@@ -349,6 +354,7 @@ fn toggle_pill(
     on_press: Message,
 ) -> Button<Message> {
     button(caption)
+        .flat()
         .small()
         .min_size(TOGGLE_PILL_MIN_WIDTH, 28.0)
         .tooltip(accessible.clone())
