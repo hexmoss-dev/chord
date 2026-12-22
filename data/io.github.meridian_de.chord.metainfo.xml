@@ -4,20 +4,27 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Chord</name>
+  <name xml:lang="ru">Chord</name>
   <name xml:lang="uk">Chord</name>
   <summary>Edit text files</summary>
+  <summary xml:lang="ru">Редактирование текстовых файлов</summary>
   <summary xml:lang="uk">Редагування текстових файлів</summary>
   <description>
     <p>Chord is the text editor of the Meridian desktop. It opens files in tabs, highlights syntax across common programming and configuration languages, and preserves each file's encoding and line endings.</p>
+    <p xml:lang="ru">Chord — текстовый редактор рабочего стола Meridian. Он открывает файлы во вкладках, подсвечивает синтаксис распространённых языков программирования и конфигурации и сохраняет кодировку и окончания строк каждого файла.</p>
     <p xml:lang="uk">Chord — текстовий редактор робочого столу Meridian. Він відкриває файли у вкладках, підсвічує синтаксис поширених мов програмування та конфігурації й зберігає кодування та закінчення рядків кожного файлу.</p>
     <ul>
       <li>Multi-tab editing with modified indicators, unsaved-change prompts, and single-instance file handoff</li>
+      <li xml:lang="ru">Работа во вкладках с индикаторами изменений, предупреждением о несохранённых правках и передачей файлов существующему окну</li>
       <li xml:lang="uk">Робота у вкладках з індикаторами змін, попередженням про незбережені зміни та передачею файлів наявному вікну</li>
       <li>Live find and replace with case sensitivity, whole words, and regular expressions, plus jump to line and column</li>
+      <li xml:lang="ru">Поиск и замена при вводе с учётом регистра, целых слов и регулярных выражений, а также переход к строке и столбцу</li>
       <li xml:lang="uk">Пошук і заміна під час введення з урахуванням регістру, цілих слів і регулярних виразів, а також перехід до рядка й стовпчика</li>
       <li>External disk-change detection with one-click reload and overwrite confirmation</li>
+      <li xml:lang="ru">Обнаружение внешних изменений на диске с перезагрузкой в один клик и подтверждением перезаписи</li>
       <li xml:lang="uk">Виявлення зовнішніх змін на диску з перезавантаженням в один клік і підтвердженням перезапису</li>
       <li>Customizable monospace font, zoom, line numbers, alternating-line shading, word wrap, and tab settings with automatic tab indentation for Makefiles</li>
+      <li xml:lang="ru">Настройка моноширинного шрифта, масштаба, номеров строк, чередующегося затенения строк, переноса слов и отступов с автоматической табуляцией для Makefile</li>
       <li xml:lang="uk">Налаштування моноширинного шрифту, масштабу, номерів рядків, затінення через рядок, перенесення слів і відступів з автоматичною табуляцією для Makefile</li>
     </ul>
   </description>
@@ -30,6 +37,7 @@
   <url type="vcs-browser">https://github.com/meridian-de/chord</url>
   <developer id="io.github.meridian_de">
     <name>sachesi</name>
+    <name xml:lang="ru">sachesi</name>
     <name xml:lang="uk">sachesi</name>
   </developer>
   <branding>
