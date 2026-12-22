@@ -76,6 +76,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.3.0" date="2026-12-22">
+      <description>
+        <p>Long lines wrap by default, search highlights track the scrolled viewport, syntax highlighting reuses scroll checkpoints and line-bounded patterns, the find bar uses flat inline buttons without a fallback title pill, the application icon uses sculpted satin styling, and the interface adds Russian localization on meridian-toolkit 0.7.0.</p>
+        <p xml:lang="uk">Довгі рядки переносяться типово, підсвічування пошуку відстежує прокручену ділянку, підсвічування синтаксису повторно використовує контрольні точки прокручування й рядкові шаблони, панель пошуку має пласкі вбудовані кнопки без запасного заголовка, піктограма програми виконана у скульптурному сатиновому стилі, а інтерфейс додає російський переклад на базі meridian-toolkit 0.7.0.</p>
+        <p xml:lang="ru">Длинные строки переносятся по умолчанию, подсветка поиска отслеживает прокрученную область, подсветка синтаксиса повторно использует контрольные точки прокрутки и построчные шаблоны, панель поиска использует плоские встроенные кнопки без запасного заголовка, значок приложения выполнен в рельефном сатиновом стиле, а интерфейс дополнен русским переводом на базе meridian-toolkit 0.7.0.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-18">
       <description>
         <p>Active search bar toggles and the toolbar Find button show soft accent styling and toggled accessibility state, and pressing the toolbar Find button toggles search closed on meridian-toolkit 0.6.1.</p>
