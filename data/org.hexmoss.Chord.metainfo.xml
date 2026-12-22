@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.meridian_de.chord</id>
+  <id>org.hexmoss.Chord</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Chord</name>
@@ -28,14 +28,15 @@
       <li xml:lang="uk">Налаштування моноширинного шрифту, масштабу, номерів рядків, затінення через рядок, перенесення слів і відступів з автоматичною табуляцією для Makefile</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.meridian_de.chord.desktop</launchable>
+  <launchable type="desktop-id">org.hexmoss.Chord.desktop</launchable>
   <replaces>
     <id>io.github.sachesi.chord</id>
+    <id>io.github.meridian_de.chord</id>
   </replaces>
-  <url type="homepage">https://github.com/meridian-de/chord</url>
-  <url type="bugtracker">https://github.com/meridian-de/chord/issues</url>
-  <url type="vcs-browser">https://github.com/meridian-de/chord</url>
-  <developer id="io.github.meridian_de">
+  <url type="homepage">https://github.com/hexmoss-dev/chord</url>
+  <url type="bugtracker">https://github.com/hexmoss-dev/chord/issues</url>
+  <url type="vcs-browser">https://github.com/hexmoss-dev/chord</url>
+  <developer id="org.hexmoss">
     <name>sachesi</name>
     <name xml:lang="ru">sachesi</name>
     <name xml:lang="uk">sachesi</name>
@@ -57,19 +58,19 @@
   </supports>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/meridian-de/chord/v0.3.0/data/screenshots/editor.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/chord/v0.3.0/data/screenshots/editor.png</image>
       <caption>Edit files in tabs with syntax highlighting, line numbers, and alternating-line shading</caption>
       <caption xml:lang="uk">Редагування файлів у вкладках із підсвічуванням синтаксису, номерами рядків і затіненням через рядок</caption>
       <caption xml:lang="ru">Редактирование файлов во вкладках с подсветкой синтаксиса, номерами строк и чередующейся подсветкой строк</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/chord/v0.3.0/data/screenshots/find-replace.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/chord/v0.3.0/data/screenshots/find-replace.png</image>
       <caption>Find and replace as you type with match highlights and regular expressions</caption>
       <caption xml:lang="uk">Пошук і заміна під час введення з підсвічуванням збігів і регулярними виразами</caption>
       <caption xml:lang="ru">Поиск и замена при вводе с подсветкой совпадений и регулярными выражениями</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/chord/v0.3.0/data/screenshots/preferences.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/chord/v0.3.0/data/screenshots/preferences.png</image>
       <caption>Configure monospace font, display options, and indentation in Preferences</caption>
       <caption xml:lang="uk">Налаштування моноширинного шрифту, вигляду й відступів у параметрах</caption>
       <caption xml:lang="ru">Настройка моноширинного шрифта, отображения и отступов в параметрах</caption>

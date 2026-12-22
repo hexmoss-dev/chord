@@ -1,6 +1,6 @@
 # Contributing
 
-Report bugs and ideas on the [issue tracker](https://github.com/meridian-de/chord/issues).
+Report bugs and ideas on the [issue tracker](https://github.com/hexmoss-dev/chord/issues).
 
 Before submitting a change:
 

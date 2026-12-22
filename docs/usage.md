@@ -34,7 +34,7 @@ When another program modifies an open file on disk, Chord displays a banner abov
 
 ## Preferences
 
-Open Preferences (`Ctrl+,`) to configure the monospace editor font family, base font size (6 to 72 pt), line numbers, current-line highlight, word wrap, alternate-line shading, tab width (1 to 16), inserting spaces instead of tabs, and automatic indentation. Settings are saved in `~/.config/io.github.meridian_de.chord/config.toml`.
+Open Preferences (`Ctrl+,`) to configure the monospace editor font family, base font size (6 to 72 pt), line numbers, current-line highlight, word wrap, alternate-line shading, tab width (1 to 16), inserting spaces instead of tabs, and automatic indentation. Settings are saved in `~/.config/org.hexmoss.Chord/config.toml`.
 
 ## Keyboard shortcuts
 

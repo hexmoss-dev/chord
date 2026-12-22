@@ -17,7 +17,7 @@ sudo dnf install chord
 ```
 
 Vendored source archives and checksums are attached to each
-[release](https://github.com/meridian-de/chord/releases).
+[release](https://github.com/hexmoss-dev/chord/releases).
 
 ## Building and installing
 

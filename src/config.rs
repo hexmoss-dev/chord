@@ -1,4 +1,4 @@
-//! Persistent editor preferences stored under `$XDG_CONFIG_HOME/io.github.meridian_de.chord/config.toml`.
+//! Persistent editor preferences stored under `$XDG_CONFIG_HOME/org.hexmoss.Chord/config.toml`.
 
 use std::{
     fs, io,
@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const APP_ID: &str = "io.github.meridian_de.chord";
+pub const APP_ID: &str = "org.hexmoss.Chord";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const DEFAULT_FONT_SIZE: f32 = 11.0;
