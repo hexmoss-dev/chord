@@ -44,9 +44,7 @@ fn main() -> ExitCode {
     };
     let about = About::default()
         .icon(APP_ID)
-        .name(tr!("app-name"))
         .version(VERSION)
-        .developer("sachesi")
         .website("https://github.com/hexmoss-dev/chord")
         .issues("https://github.com/hexmoss-dev/chord/issues")
         .license("GPL-3.0-or-later")

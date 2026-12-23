@@ -1,4 +1,3 @@
-app-name = Chord
 window-title = Text Editor
 about-summary = Edit text files
 translator-credits = translator-credits

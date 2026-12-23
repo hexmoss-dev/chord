@@ -1,4 +1,3 @@
-app-name = Chord
 window-title = Текстовый редактор
 about-summary = Редактирование текстовых файлов
 translator-credits = sachesi
