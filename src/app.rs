@@ -1780,7 +1780,7 @@ impl ChordApp {
 
 fn window_title_for(window: &EditorWindow) -> String {
     window.active_document().map_or_else(
-        || tr!("app-name"),
+        || tr!("window-title"),
         |doc| {
             if doc.is_modified() {
                 format!("• {}", doc.title())

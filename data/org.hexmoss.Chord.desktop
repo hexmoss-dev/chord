@@ -1,6 +1,6 @@
 [Desktop Entry]
-Name=Chord
-Name[uk]=Chord
+Name=Text Editor
+Name[uk]=Текстовий редактор
 GenericName=Text Editor
 GenericName[uk]=Текстовий редактор
 Comment=Edit text files
@@ -12,8 +12,8 @@ Type=Application
 Categories=Utility;TextEditor;
 MimeType=text/plain;
 StartupNotify=true
-Keywords=text;editor;plain;code;config;
-Keywords[uk]=text;editor;plain;code;config;текст;редактор;код;конфігурація;
+Keywords=Chord;text;editor;plain;code;config;
+Keywords[uk]=Chord;text;editor;plain;code;config;текст;редактор;код;конфігурація;
 Actions=new-window;
 
 [Desktop Action new-window]
