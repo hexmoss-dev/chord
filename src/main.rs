@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         .any(|arg| arg == "--new-window" || arg == "-w");
 
     let mut program = Program::new(APP_ID)
-        .name(tr!("app-name"))
+        .name(tr!("window-title"))
         .size(config.window_width, config.window_height)
         .min_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
         .maximized(config.window_maximized)
