@@ -970,3 +970,59 @@ fn search_highlight_window_tracks_scrolled_viewport_and_reflow() {
     let (slice, _) = active_highlights(&app);
     assert!(slice.iter().any(|m| m.start.line == after_zoom.start));
 }
+
+#[test]
+fn editor_scrolls_under_floating_toolbar_and_suppresses_band_when_pinned_open() {
+    let mut text = String::new();
+    for idx in 1..=80 {
+        let _ = writeln!(text, "line {idx}");
+    }
+    let mut app = launch_app();
+    let handle = active_handle(&app);
+    handle.load_text(&text);
+    app.resize(800.0, 400.0);
+
+    assert!(
+        app.drawn_background_of_key("scrolled-header-band")
+            .is_none(),
+        "unscrolled editor must not mount scrolled-header-band"
+    );
+
+    app.scroll(120.0);
+    assert!(handle.scroll_offset().1 > 0.5);
+    assert!(
+        app.drawn_background_of_key("scrolled-header-band")
+            .is_some(),
+        "scrolled editor under_toolbar must mount frosted scrolled-header-band"
+    );
+
+    app.shortcut("<Control>f");
+    assert!(
+        app.drawn_background_of_key("scrolled-header-band")
+            .is_none(),
+        "opening pinned search bar must suppress toolbar scrolled-header-band"
+    );
+    app.send(Message::CloseSearch(app.with(|s| s.main_window().id)));
+    assert!(
+        app.drawn_background_of_key("scrolled-header-band")
+            .is_some(),
+        "closing pinned search bar must restore toolbar scrolled-header-band while scrolled"
+    );
+
+    // Opening a second tab pins the tab bar and suppresses scrolled-header-band.
+    let win_id = app.with(|s| s.main_window().id);
+    app.send(Message::NewTab(win_id));
+    app.send(Message::SelectTab(win_id, 0));
+    assert!(
+        app.drawn_background_of_key("scrolled-header-band")
+            .is_none(),
+        "pinned tab bar must suppress toolbar scrolled-header-band"
+    );
+
+    // Narrow layout still applies live bottom clearance cleanly alongside under_toolbar.
+    app.resize(420.0, 500.0);
+    assert!(
+        app.drawn_background_of_key("scrolled-header-band")
+            .is_none()
+    );
+}
