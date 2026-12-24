@@ -1,6 +1,6 @@
 [package]
 name = "chord"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.92"
 license = "GPL-3.0-or-later"
@@ -13,10 +13,10 @@ name = "chord"
 path = "src/main.rs"
 
 [dependencies]
-meridian-dirs = "0.8.2"
-meridian-i18n = "0.8.2"
-meridian-loop = "0.8.2"
-meridian-toolkit = "0.8.2"
+meridian-dirs = "0.8.3"
+meridian-i18n = "0.8.3"
+meridian-loop = "0.8.3"
+meridian-toolkit = "0.8.3"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
@@ -27,7 +27,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 fluent-syntax = "0.12"
-meridian-toolkit = { version = "0.8.2", features = ["testing"] }
+meridian-toolkit = { version = "0.8.3", features = ["testing"] }
 tempfile = "3"
 
 [lints.rust]
