@@ -1,9 +1,12 @@
 [Desktop Entry]
 Name=Text Editor
+Name[ru]=Текстовый редактор
 Name[uk]=Текстовий редактор
 GenericName=Text Editor
+GenericName[ru]=Текстовый редактор
 GenericName[uk]=Текстовий редактор
 Comment=Edit text files
+Comment[ru]=Редактирование текстовых файлов
 Comment[uk]=Редагування текстових файлів
 Exec=chord %U
 Icon=org.hexmoss.Chord
@@ -13,10 +16,12 @@ Categories=Utility;TextEditor;
 MimeType=text/plain;
 StartupNotify=true
 Keywords=Chord;text;editor;plain;code;config;
+Keywords[ru]=Chord;text;editor;plain;code;config;текст;редактор;код;конфигурация;
 Keywords[uk]=Chord;text;editor;plain;code;config;текст;редактор;код;конфігурація;
 Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
+Name[ru]=Новое окно
 Name[uk]=Нове вікно
 Exec=chord --new-window
