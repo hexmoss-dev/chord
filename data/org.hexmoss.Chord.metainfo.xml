@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.0" date="2026-12-24">
+      <description>
+        <p>Text Editor switches to org.hexmoss.Chord, shows the localized Text Editor name in the desktop entry, fallback window title, and About dialog, and builds against meridian-toolkit 0.8.1.</p>
+        <p xml:lang="uk">Текстовий редактор перейшов на org.hexmoss.Chord, показує локалізовану назву «Текстовий редактор» у файлі запуску, запасному заголовку вікна й вікні «Про програму» та збирається з meridian-toolkit 0.8.1.</p>
+        <p xml:lang="ru">Текстовый редактор перешёл на org.hexmoss.Chord, показывает локализованное название «Текстовый редактор» в файле запуска, запасном заголовке окна и окне «О приложении» и собирается с meridian-toolkit 0.8.1.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-22">
       <description>
         <p>Long lines wrap by default, search highlights track the scrolled viewport, syntax highlighting reuses scroll checkpoints and line-bounded patterns, the find bar uses flat inline buttons without a fallback title pill, the application icon uses sculpted satin styling, and the interface adds Russian localization on meridian-toolkit 0.7.0.</p>
