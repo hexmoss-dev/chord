@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.1" date="2026-12-24">
+      <description>
+        <p>Editor content scrolls beneath the floating toolbar when no pinned tab bar, notice, or search bar sits above it, the desktop entry includes Russian translations, and Text Editor builds against meridian-toolkit 0.8.2.</p>
+        <p xml:lang="uk">Вміст редактора прокручується під плаваючою панеллю інструментів, коли над ним немає закріпленої панелі вкладок, сповіщення чи панелі пошуку, файл запуску містить російський переклад, а Текстовий редактор збирається з meridian-toolkit 0.8.2.</p>
+        <p xml:lang="ru">Содержимое редактора прокручивается под плавающей панелью инструментов, когда над ним нет закреплённой панели вкладок, уведомления или панели поиска, файл запуска содержит перевод на русский язык, а Текстовый редактор собирается с meridian-toolkit 0.8.2.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-24">
       <description>
         <p>Text Editor switches to org.hexmoss.Chord, shows the localized Text Editor name in the desktop entry, fallback window title, and About dialog, and builds against meridian-toolkit 0.8.1.</p>
