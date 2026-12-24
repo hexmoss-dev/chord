@@ -12,7 +12,7 @@ use meridian_toolkit::{
 use crate::{
     app::{EditorWindow, GoToLineState, Message, OverwriteConfirm, WindowId},
     config::{Config, effective_font_size},
-    document::{DiskNotice, Document, parse_line_col, path_from_uri},
+    document::{DiskNotice, Document, DocumentId, parse_line_col, path_from_uri},
     tr,
 };
 
@@ -380,42 +380,89 @@ fn match_count_label(doc: &Document) -> String {
     }
 }
 
-pub fn build_editor_area(window: &EditorWindow, config: &Config, zoom: f32) -> View<Message> {
-    let Some(doc) = window.active_document() else {
-        return build_empty_view(window.id);
-    };
-    let win_id = window.id;
-    let doc_id = doc.id;
-    let (highlights, active_match) = doc.visible_search_highlights();
+struct ActiveEditorParts {
+    doc_id: DocumentId,
+    handle: CodeEditorHandle,
+    highlighter: Rc<dyn SyntaxHighlighter>,
+    highlights: Vec<CodeMatch>,
+    active_match: Option<usize>,
+    indent_with_spaces: bool,
+    uses_windowed_highlights: bool,
+    config: Config,
+    zoom: f32,
+    status: View<Message>,
+}
 
-    let mut editor = code_editor(&doc.handle)
-        .highlighter_rc(Rc::clone(&doc.highlighter) as Rc<dyn SyntaxHighlighter>)
-        .show_line_numbers(config.show_line_numbers)
-        .shade_alternate_lines(config.shade_alternate_lines)
-        .highlight_current_line(config.highlight_current_line)
-        .word_wrap(config.word_wrap)
-        .font_family(config.font_family.clone())
-        .font_size(effective_font_size(config.font_size, zoom))
-        .indent_with_spaces(doc.effective_indent_with_spaces(config.insert_spaces))
-        .tab_width(config.tab_width)
-        .auto_indent(config.auto_indent)
-        .highlights(highlights, active_match)
-        .on_change(move |_| Message::BufferChanged(win_id, doc_id))
-        .on_cursor(move |_| Message::CursorMoved(win_id, doc_id));
-    if doc.uses_windowed_highlights() {
-        editor = editor.on_scroll(move |_, _| Message::ViewportScrolled(win_id, doc_id));
+pub struct EditorAreaParts {
+    win_id: WindowId,
+    active: Option<ActiveEditorParts>,
+}
+
+pub fn prepare_editor_area(window: &EditorWindow, config: &Config, zoom: f32) -> EditorAreaParts {
+    let active = window.active_document().map(|doc| {
+        let (highlights, active_match) = doc.visible_search_highlights();
+        ActiveEditorParts {
+            doc_id: doc.id,
+            handle: doc.handle.clone(),
+            highlighter: Rc::clone(&doc.highlighter) as Rc<dyn SyntaxHighlighter>,
+            highlights,
+            active_match,
+            indent_with_spaces: doc.effective_indent_with_spaces(config.insert_spaces),
+            uses_windowed_highlights: doc.uses_windowed_highlights(),
+            config: config.clone(),
+            zoom,
+            status: build_status_bar(window.id, doc, config, zoom, window.width),
+        }
+    });
+    EditorAreaParts {
+        win_id: window.id,
+        active,
     }
-    let editor = editor
-        .accessible_name(tr!("editor-accessible-name"))
-        .on_drop(move |event| handle_file_drop(win_id, event))
-        .key(("editor", doc_id.0))
-        .expand();
+}
 
-    let status = build_status_bar(win_id, doc, config, zoom, window.width);
-    col![editor, status]
-        .expand()
-        .on_drop(move |event| handle_file_drop(win_id, event))
-        .into()
+impl EditorAreaParts {
+    pub fn into_view(self, top_inset: f32, bottom_inset: f32) -> View<Message> {
+        let win_id = self.win_id;
+        let Some(parts) = self.active else {
+            return build_empty_view(win_id, top_inset, bottom_inset);
+        };
+        let doc_id = parts.doc_id;
+        let mut editor = code_editor(&parts.handle)
+            .highlighter_rc(parts.highlighter)
+            .show_line_numbers(parts.config.show_line_numbers)
+            .shade_alternate_lines(parts.config.shade_alternate_lines)
+            .highlight_current_line(parts.config.highlight_current_line)
+            .word_wrap(parts.config.word_wrap)
+            .font_family(parts.config.font_family)
+            .font_size(effective_font_size(parts.config.font_size, parts.zoom))
+            .indent_with_spaces(parts.indent_with_spaces)
+            .tab_width(parts.config.tab_width)
+            .auto_indent(parts.config.auto_indent)
+            .scroll_insets(top_inset, 0.0)
+            .highlights(parts.highlights, parts.active_match)
+            .on_change(move |_| Message::BufferChanged(win_id, doc_id))
+            .on_cursor(move |_| Message::CursorMoved(win_id, doc_id));
+        if parts.uses_windowed_highlights {
+            editor = editor.on_scroll(move |_, _| Message::ViewportScrolled(win_id, doc_id));
+        }
+        let editor = editor
+            .accessible_name(tr!("editor-accessible-name"))
+            .on_drop(move |event| handle_file_drop(win_id, event))
+            .key(("editor", doc_id.0))
+            .expand();
+
+        let mut status = parts.status;
+        if bottom_inset > 0.0 {
+            status = status.margin(Insets {
+                bottom: bottom_inset,
+                ..Insets::default()
+            });
+        }
+        col![editor, status]
+            .expand()
+            .on_drop(move |event| handle_file_drop(win_id, event))
+            .into()
+    }
 }
 
 fn handle_file_drop(win_id: WindowId, event: DropEvent) -> Option<Message> {
@@ -435,10 +482,15 @@ fn handle_file_drop(win_id: WindowId, event: DropEvent) -> Option<Message> {
     }
 }
 
-fn build_empty_view(win_id: WindowId) -> View<Message> {
+fn build_empty_view(win_id: WindowId, top_inset: f32, bottom_inset: f32) -> View<Message> {
     empty_state("text-x-generic-symbolic", tr!("empty-title"))
         .description(tr!("empty-description"))
         .action(tr!("action-new-document"), Message::NewTab(win_id))
+        .margin(Insets {
+            top: top_inset,
+            bottom: bottom_inset,
+            ..Insets::default()
+        })
         .on_drop(move |event| handle_file_drop(win_id, event))
         .into()
 }

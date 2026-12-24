@@ -1199,7 +1199,7 @@ impl ChordApp {
         }
     }
 
-    fn build_window_page(&self, window: &EditorWindow) -> Page<Message> {
+    fn prepare_window(&self, window: &EditorWindow) -> WindowChrome {
         let win_id = window.id;
         let taking_tab = self
             .tab_drag
@@ -1208,69 +1208,29 @@ impl ChordApp {
             .tab_drag
             .filter(|drag| drag.at.0 == win_id && drag.detached != Some(win_id))
             .map(|drag| drag.at.1);
-        let content = views::build_editor_area(window, &self.config, self.zoom);
-        let mut page = Page::new(content)
-            .key("editor")
-            .leading(
-                icon_button("document-open-symbolic", tr!("action-open"))
-                    .on_press(Message::ChooseFiles(win_id)),
-            )
-            .leading(
-                icon_button("document-new-symbolic", tr!("action-new-document"))
-                    .on_press(Message::NewTab(win_id)),
-            );
-
-        if let Some(doc) = window.active_document() {
-            let page_title = if window.tabs.len() == 1 && !taking_tab && doc.is_modified() {
+        let doc_toolbar = window.active_document().map(|doc| {
+            let title = if window.tabs.len() == 1 && !taking_tab && doc.is_modified() {
                 format!("• {}", doc.title())
             } else {
                 doc.title().to_owned()
             };
-            page = page.title(page_title);
             let folder = doc.folder();
-            if !folder.is_empty() {
-                page = page.subtitle(folder);
+            DocToolbarSpec {
+                title,
+                subtitle: (!folder.is_empty()).then(|| folder.to_owned()),
+                search_open: doc.search.open,
             }
-            page = page
-                .action(
-                    icon_button("document-save-symbolic", tr!("action-save"))
-                        .on_press(Message::SaveActive(win_id, false)),
-                )
-                .action(
-                    icon_button("edit-find-symbolic", tr!("action-find"))
-                        .active(doc.search.open)
-                        .on_press(if doc.search.open {
-                            Message::CloseSearch(win_id)
-                        } else {
-                            Message::ShowFind(win_id, false)
-                        })
-                        .key(("find-toggle", win_id.0)),
-                );
+        });
+        WindowChrome {
+            win_id,
+            window_title: window_title_for(window),
+            menu: self.build_window_menu(win_id, doc_toolbar.is_some()),
+            overlays: self.build_window_overlays(window),
+            drop_hover: window.drop_hover,
+            pinned: views::build_pinned_header(window, taking_tab, dragged_tab),
+            doc_toolbar,
+            editor: views::prepare_editor_area(window, &self.config, self.zoom),
         }
-
-        if let Some(pinned) = views::build_pinned_header(window, taking_tab, dragged_tab) {
-            page = page.pinned(pinned);
-        }
-        page
-    }
-
-    fn build_window_body(
-        &self,
-        window: &EditorWindow,
-        overlays: Vec<View<Message>>,
-    ) -> Body<Message> {
-        let win_id = window.id;
-        let has_doc = window.active_document().is_some();
-        let page = self.build_window_page(window);
-
-        let body = Body::page(page)
-            .window_title(window_title_for(window))
-            .menu(self.build_window_menu(win_id, has_doc))
-            .on_close(Message::RequestCloseWindow(win_id))
-            .over(overlays);
-
-        attach_shortcuts(body, win_id)
-            .on_window_change(move |geom| Message::WindowGeometryChanged(win_id, geom))
     }
 
     fn build_window_menu(&self, win_id: WindowId, has_doc: bool) -> Vec<Vec<MenuItem<Message>>> {
@@ -1778,6 +1738,115 @@ impl ChordApp {
     }
 }
 
+struct DocToolbarSpec {
+    title: String,
+    subtitle: Option<String>,
+    search_open: bool,
+}
+
+struct WindowChrome {
+    win_id: WindowId,
+    window_title: String,
+    menu: Vec<Vec<MenuItem<Message>>>,
+    overlays: Vec<View<Message>>,
+    drop_hover: bool,
+    pinned: Option<View<Message>>,
+    doc_toolbar: Option<DocToolbarSpec>,
+    editor: views::EditorAreaParts,
+}
+
+impl WindowChrome {
+    fn into_body(mut self, cx: &Context) -> Body<Message> {
+        let top_clearance = meridian_toolkit::toolbar_height(cx.style().corner_scale);
+        let bottom_clearance = cx.bottom_clearance();
+        if self.drop_hover {
+            self.overlays.insert(0, views::build_drop_halo(cx));
+        }
+        let win_id = self.win_id;
+        let window_title = self.window_title;
+        let menu = self.menu;
+        let overlays = self.overlays;
+        let page = Self::build_page(
+            win_id,
+            self.pinned,
+            self.doc_toolbar,
+            self.editor,
+            top_clearance,
+            bottom_clearance,
+        );
+        let body = Body::page(page)
+            .window_title(window_title)
+            .menu(menu)
+            .on_close(Message::RequestCloseWindow(win_id))
+            .over(overlays);
+        attach_shortcuts(body, win_id)
+            .on_window_change(move |geom| Message::WindowGeometryChanged(win_id, geom))
+    }
+
+    fn build_page(
+        win_id: WindowId,
+        pinned: Option<View<Message>>,
+        doc_toolbar: Option<DocToolbarSpec>,
+        editor: views::EditorAreaParts,
+        top_clearance: f32,
+        bottom_clearance: f32,
+    ) -> Page<Message> {
+        let has_pinned = pinned.is_some();
+        let editor_top = if has_pinned { 0.0 } else { top_clearance };
+        let editor_area = editor.into_view(editor_top, bottom_clearance);
+        let pinned_block = pinned.map(|view| {
+            view.margin(Insets {
+                top: top_clearance,
+                ..Insets::default()
+            })
+        });
+        let content: View<Message> = col![..pinned_block, editor_area.expand()].expand().into();
+        let mut page = Page::new(content)
+            .under_toolbar()
+            .key("editor")
+            .leading(
+                icon_button("document-open-symbolic", tr!("action-open"))
+                    .on_press(Message::ChooseFiles(win_id)),
+            )
+            .leading(
+                icon_button("document-new-symbolic", tr!("action-new-document"))
+                    .on_press(Message::NewTab(win_id)),
+            );
+        if has_pinned {
+            page = page.scrolled_past_top(false);
+        }
+        match doc_toolbar {
+            Some(spec) => attach_doc_toolbar(page, win_id, spec),
+            None => page,
+        }
+    }
+}
+
+fn attach_doc_toolbar(
+    mut page: Page<Message>,
+    win_id: WindowId,
+    spec: DocToolbarSpec,
+) -> Page<Message> {
+    page = page.title(spec.title);
+    if let Some(folder) = spec.subtitle {
+        page = page.subtitle(folder);
+    }
+    page.action(
+        icon_button("document-save-symbolic", tr!("action-save"))
+            .on_press(Message::SaveActive(win_id, false)),
+    )
+    .action(
+        icon_button("edit-find-symbolic", tr!("action-find"))
+            .active(spec.search_open)
+            .on_press(if spec.search_open {
+                Message::CloseSearch(win_id)
+            } else {
+                Message::ShowFind(win_id, false)
+            })
+            .key(("find-toggle", win_id.0)),
+    )
+}
+
 fn window_title_for(window: &EditorWindow) -> String {
     window.active_document().map_or_else(
         || tr!("window-title"),
@@ -1905,13 +1974,7 @@ impl App for ChordApp {
 
     fn body(&self, cx: &Context) -> Body<Message> {
         match self.window(self.main_window_id) {
-            Some(win) => {
-                let mut overlays = self.build_window_overlays(win);
-                if win.drop_hover {
-                    overlays.insert(0, views::build_drop_halo(cx));
-                }
-                self.build_window_body(win, overlays)
-            }
+            Some(win) => self.prepare_window(win).into_body(cx),
             None => Body::page(Page::new(empty())),
         }
     }
@@ -1923,18 +1986,11 @@ impl App for ChordApp {
             .map(|win| {
                 let win_id = win.id;
                 let title = window_title_for(win);
-                let drop_hover = win.drop_hover;
-                let mut overlays = self.build_window_overlays(win);
-                let body = self.build_window_body(win, Vec::new());
-                ExtraWindow::new(win_id, title, move |cx| {
-                    if drop_hover {
-                        overlays.insert(0, views::build_drop_halo(cx));
-                    }
-                    body.over(overlays)
-                })
-                .size(self.config.window_width, self.config.window_height)
-                .min_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-                .independent()
+                let chrome = self.prepare_window(win);
+                ExtraWindow::new(win_id, title, move |cx| chrome.into_body(cx))
+                    .size(self.config.window_width, self.config.window_height)
+                    .min_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+                    .independent()
             })
             .collect()
     }
