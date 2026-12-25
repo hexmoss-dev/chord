@@ -10,7 +10,10 @@ use meridian_toolkit::{
 };
 
 use crate::{
-    app::{EditorWindow, GoToLineState, Message, OverwriteConfirm, WindowId},
+    app::{
+        message::Message,
+        window::{EditorWindow, GoToLineState, OverwriteConfirm, WindowId},
+    },
     config::{Config, effective_font_size},
     document::{DiskNotice, Document, DocumentId, parse_line_col, path_from_uri},
     tr,

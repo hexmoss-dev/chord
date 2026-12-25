@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use meridian_toolkit::prelude::*;
 
 use crate::{
-    app::{ChordApp, Message},
+    app::{ChordApp, message::Message},
     config::{APP_ID, Config, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, VERSION},
 };
 
