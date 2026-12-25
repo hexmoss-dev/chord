@@ -11,7 +11,7 @@ use std::{
 use meridian_toolkit::{SyntaxHighlighter, prelude::*, testing::AppDriver};
 
 use crate::{
-    app::{ChordApp, Message, WindowId},
+    app::{ChordApp, message::Message, window::WindowId},
     config::Config,
     document::HIGHLIGHT_WINDOW_THRESHOLD,
 };

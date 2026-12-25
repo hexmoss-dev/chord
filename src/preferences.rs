@@ -4,7 +4,7 @@
 use meridian_toolkit::prelude::*;
 
 use crate::{
-    app::Message,
+    app::message::Message,
     config::{Config, MAX_FONT_SIZE, MAX_TAB_WIDTH, MIN_FONT_SIZE, MIN_TAB_WIDTH},
     tr,
 };
