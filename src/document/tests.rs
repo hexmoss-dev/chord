@@ -1,5 +1,12 @@
-use std::thread;
-use std::time::Duration;
+use std::{
+    fs::{File, OpenOptions},
+    io::Read,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    process::Command,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 use super::*;
 
@@ -180,4 +187,220 @@ fn compiled_regex_caches_typed_regex_error() {
     };
     let error = search.compiled_regex().unwrap_err();
     assert!(matches!(error, regex::Error::Syntax(_)));
+}
+
+#[test]
+fn rejects_oversized_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("huge.txt");
+    File::create(&path)
+        .unwrap()
+        .set_len(MAX_DOCUMENT_BYTES + 1)
+        .unwrap();
+
+    let err = Document::open_path(DocumentId(1), path, &Config::default())
+        .err()
+        .expect("oversized document must be rejected");
+    assert!(
+        matches!(
+            err,
+            DocumentError::Read { ref source, .. }
+                if source.kind() == io::ErrorKind::FileTooLarge
+        ),
+        "expected FileTooLarge, got {err:?}"
+    );
+}
+
+#[test]
+fn bounded_read_accepts_exact_limit_and_rejects_growing_or_zero_stat_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let exact = dir.path().join("exact.txt");
+    fs::write(&exact, "0123456789abcdef").unwrap();
+    let (text, encoding, stamp, notice) = read_file_contents_bounded(&exact, 16).unwrap();
+    assert_eq!(text, "0123456789abcdef");
+    assert_eq!(encoding, FileEncoding::Utf8);
+    assert_eq!(stamp.map(|s| s.len), Some(16));
+    assert_eq!(notice, None);
+
+    let over = dir.path().join("over.txt");
+    fs::write(&over, "0123456789abcdefX").unwrap();
+    let over_err = read_file_contents_bounded(&over, 16).unwrap_err();
+    assert!(matches!(
+        over_err,
+        DocumentError::Read { ref source, .. } if source.kind() == io::ErrorKind::FileTooLarge
+    ));
+
+    // Virtual /proc files report st_size == 0 while streaming bytes, exercising the .take() cap.
+    let proc_stat = Path::new("/proc/self/stat");
+    if proc_stat.exists() {
+        let proc_err = read_file_contents_bounded(proc_stat, 8).unwrap_err();
+        assert!(matches!(
+            proc_err,
+            DocumentError::Read { ref source, .. }
+                if source.kind() == io::ErrorKind::FileTooLarge
+        ));
+    }
+}
+
+#[test]
+fn rejects_non_regular_files_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::default();
+
+    let dir_err = Document::open_path(DocumentId(1), dir.path().to_path_buf(), &config)
+        .err()
+        .expect("directory must be rejected");
+    assert!(
+        matches!(
+            dir_err,
+            DocumentError::Read { ref source, .. }
+                if source.kind() == io::ErrorKind::InvalidInput
+        ),
+        "expected InvalidInput for directory, got {dir_err:?}"
+    );
+
+    let dev_err = Document::open_path(DocumentId(2), PathBuf::from("/dev/null"), &config)
+        .err()
+        .expect("character device must be rejected");
+    assert!(
+        matches!(
+            dev_err,
+            DocumentError::Read { ref source, .. }
+                if source.kind() == io::ErrorKind::InvalidInput
+        ),
+        "expected InvalidInput for /dev/null, got {dev_err:?}"
+    );
+
+    let fifo_path = dir.path().join("pipe");
+    let status = Command::new("mkfifo").arg(&fifo_path).status().unwrap();
+    assert!(status.success(), "mkfifo failed");
+
+    let (tx, rx) = mpsc::channel();
+    let fifo_for_thread = fifo_path.clone();
+    let handle = thread::spawn(move || {
+        let outcome = Document::open_path(DocumentId(3), fifo_for_thread, &Config::default())
+            .err()
+            .map(|err| match err {
+                DocumentError::Read { source, .. } => Ok(source.kind()),
+                DocumentError::Write { source, .. } => Err(source.kind()),
+            });
+        let _ = tx.send(outcome);
+    });
+
+    let kind = if let Ok(outcome) = rx.recv_timeout(Duration::from_millis(500)) {
+        handle.join().unwrap();
+        outcome
+    } else {
+        let _writer = OpenOptions::new().write(true).open(&fifo_path);
+        let _ = handle.join();
+        panic!("opening a FIFO blocked instead of rejecting immediately");
+    };
+    assert_eq!(kind, Some(Ok(io::ErrorKind::InvalidInput)));
+}
+
+#[test]
+fn atomic_save_replaces_via_new_inode_and_preserves_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.sh");
+    fs::write(&path, "#!/bin/sh\necho old\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+
+    let config = Config::default();
+    let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
+    let old_ino = fs::metadata(&path).unwrap().ino();
+    let mut old_handle = File::open(&path).unwrap();
+
+    doc.handle.load_text("#!/bin/sh\necho new\n");
+    assert_eq!(
+        doc.save_to_disk(None, false, &config).unwrap(),
+        SaveOutcome::Saved
+    );
+
+    let new_meta = fs::metadata(&path).unwrap();
+    assert_ne!(new_meta.ino(), old_ino, "atomic save must replace inode");
+    assert_eq!(new_meta.permissions().mode() & 0o777, 0o750);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "#!/bin/sh\necho new\n");
+
+    let mut old_contents = String::new();
+    old_handle.read_to_string(&mut old_contents).unwrap();
+    assert_eq!(old_contents, "#!/bin/sh\necho old\n");
+
+    let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().collect();
+    assert_eq!(entries.len(), 1, "no temporary files may remain after save");
+}
+
+#[test]
+fn atomic_save_preserves_original_content_on_error_and_follows_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real.txt");
+    let link = dir.path().join("link.txt");
+    fs::write(&target, "original").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&target, &link).unwrap();
+
+    let config = Config::default();
+    let mut doc = Document::open_path(DocumentId(1), link.clone(), &config).unwrap();
+    doc.handle.load_text("through-symlink");
+    assert_eq!(
+        doc.save_to_disk(None, false, &config).unwrap(),
+        SaveOutcome::Saved
+    );
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "through-symlink");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+
+    let blocked_dir = dir.path().join("blocked");
+    fs::create_dir(&blocked_dir).unwrap();
+    let untouched = blocked_dir.join("keep.txt");
+    fs::write(&untouched, "keep-me").unwrap();
+    let mut dir_doc = Document::new_empty(DocumentId(2), &config);
+    dir_doc.handle.load_text("must-not-replace-dir");
+    let dir_save = dir_doc.save_to_disk(Some(blocked_dir), true, &config);
+    assert!(
+        matches!(dir_save, Err(DocumentError::Write { .. })),
+        "atomic save onto a directory must fail, got {dir_save:?}"
+    );
+    assert_eq!(fs::read_to_string(&untouched).unwrap(), "keep-me");
+    let temp_leftovers: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".blocked."))
+        .collect();
+    assert!(
+        temp_leftovers.is_empty(),
+        "temp file must be removed on rename failure"
+    );
+
+    let locked_dir = dir.path().join("locked");
+    fs::create_dir(&locked_dir).unwrap();
+    let locked_file = locked_dir.join("note.txt");
+    fs::write(&locked_file, "keep-me").unwrap();
+    let mut locked_doc = Document::open_path(DocumentId(3), locked_file.clone(), &config).unwrap();
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    // Containers running as root with CAP_DAC_OVERRIDE can write into 0o555 directories.
+    let probe_path = locked_dir.join(".perm-probe");
+    let enforced = fs::File::create(&probe_path).is_err();
+    let _ = fs::remove_file(&probe_path);
+    if enforced {
+        locked_doc.handle.load_text("must-not-clobber");
+        let save_result = locked_doc.save_to_disk(None, false, &config);
+
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(save_result, Err(DocumentError::Write { .. })),
+            "atomic save into read-only directory must fail, got {save_result:?}"
+        );
+        assert_eq!(fs::read_to_string(&locked_file).unwrap(), "keep-me");
+    } else {
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
