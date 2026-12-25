@@ -17,7 +17,7 @@ use self::{
     window::{EditorWindow, TabDrag, WindowId},
 };
 use crate::{
-    config::{Config, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH},
+    config::{Config, ConfigSaver, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH},
     document::{Document, DocumentId},
 };
 
@@ -28,7 +28,7 @@ const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(120);
 pub struct ChordApp {
     sender: Sender<Message>,
     config: Config,
-    persist_config: bool,
+    config_saver: Option<ConfigSaver>,
     zoom: f32,
     main_window_id: WindowId,
     active_window: Option<WindowId>,
@@ -52,7 +52,7 @@ impl ChordApp {
         Self {
             sender,
             config,
-            persist_config,
+            config_saver: persist_config.then(|| ConfigSaver::background(Config::path())),
             zoom: 1.0,
             main_window_id: main_id,
             active_window: Some(main_id),
@@ -77,6 +77,12 @@ impl ChordApp {
     #[cfg(test)]
     pub fn with_disk_poll_interval(mut self, interval: Duration) -> Self {
         self.disk_poll_interval = interval;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_config_saver(mut self, saver: ConfigSaver) -> Self {
+        self.config_saver = Some(saver);
         self
     }
 
@@ -165,8 +171,8 @@ impl ChordApp {
     }
 
     fn persist_if_enabled(&self) {
-        if self.persist_config {
-            self.config.save();
+        if let Some(saver) = &self.config_saver {
+            saver.save(self.config.clone());
         }
     }
 
@@ -320,3 +326,6 @@ impl App for ChordApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
