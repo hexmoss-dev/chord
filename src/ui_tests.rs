@@ -2,7 +2,11 @@
 //! syntax highlighting, find and replace, go-to-line, zoom, preferences font
 //! picker, external disk-change alerts, and single-instance file deduplication.
 
-use std::{fmt::Write as _, fs, thread, time::Duration};
+use std::{
+    fmt::Write as _,
+    fs, thread,
+    time::{Duration, Instant},
+};
 
 use meridian_toolkit::{SyntaxHighlighter, prelude::*, testing::AppDriver};
 
@@ -1025,4 +1029,52 @@ fn editor_scrolls_under_floating_toolbar_and_suppresses_band_when_pinned_open() 
         app.drawn_background_of_key("scrolled-header-band")
             .is_none()
     );
+}
+
+#[test]
+fn disk_poll_pauses_while_suspended_and_resumes_when_unsuspended() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("watched.txt");
+    fs::write(&path, "version one").unwrap();
+
+    let mut app = AppDriver::with_size(960.0, 640.0, |sender| {
+        ChordApp::new(sender, Config::default(), false)
+            .with_test_fonts(test_fonts())
+            .with_disk_poll_interval(Duration::from_millis(30))
+    });
+    app.send(Message::OpenTargets(vec![OpenTarget::Path(path.clone())]));
+
+    let mut suspended = WindowState::default();
+    suspended.suspended = true;
+    app.set_window_state(suspended);
+
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&path, "version two!").unwrap();
+
+    let deadline = Instant::now() + Duration::from_millis(180);
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(15));
+        app.settle();
+    }
+    assert!(
+        !app.shows("The file changed on disk"),
+        "disk poll timer must not fire while suspended"
+    );
+
+    app.set_window_state(WindowState::default());
+    app.run_until("disk poll after resume", |app| {
+        app.shows("The file changed on disk")
+    });
+
+    app.press("Reload");
+    assert_eq!(
+        app.with(|state| state.main_window().active_document().unwrap().handle.text()),
+        "version two!"
+    );
+
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&path, "version three").unwrap();
+    app.run_until("periodic disk poll after resume", |app| {
+        app.shows("The file changed on disk")
+    });
 }
