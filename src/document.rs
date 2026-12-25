@@ -1,6 +1,8 @@
 //! Document state: text buffer, file path, encoding, syntax highlighter,
 //! external disk-change tracking, and per-tab find/replace state.
 
+mod search;
+
 use std::{
     ffi::OsString,
     fs, io,
@@ -17,7 +19,7 @@ use thiserror::Error;
 
 use crate::{
     config::Config,
-    search::{self, SearchParams},
+    search::{self as text_search, SearchParams},
     syntax::{SyntectHighlighter, is_makefile_path},
     tr,
 };
@@ -106,11 +108,11 @@ pub struct DocumentSearch {
     pub regex_error: Option<String>,
     pub buffer_version: u64,
     pub highlight_window: Range<usize>,
-    cached_regex: Option<(SearchParams, Result<Regex, String>)>,
+    cached_regex: Option<(SearchParams, Result<Regex, regex::Error>)>,
 }
 
 impl DocumentSearch {
-    fn compiled_regex(&mut self) -> Result<Option<&Regex>, String> {
+    fn compiled_regex(&mut self) -> Result<Option<&Regex>, regex::Error> {
         if !self.params.regex || self.params.query.is_empty() {
             self.cached_regex = None;
             return Ok(None);
@@ -120,7 +122,7 @@ impl DocumentSearch {
             .as_ref()
             .is_none_or(|(params, _)| *params != self.params);
         if stale {
-            let compiled = search::compile_regex(&self.params).map_err(|err| err.to_string());
+            let compiled = text_search::compile_regex(&self.params);
             self.cached_regex = Some((self.params.clone(), compiled));
         }
         match self.cached_regex.as_ref() {
@@ -486,127 +488,6 @@ impl Document {
         }
     }
 
-    pub fn refresh_search(&mut self) {
-        let version = self.handle.version();
-        let compiled = match self.search.compiled_regex() {
-            Ok(regex) => regex.cloned(),
-            Err(error) => {
-                self.search.matches.clear();
-                self.search.regex_error = Some(error);
-                self.search.buffer_version = version;
-                self.search.active_match = None;
-                self.search.highlight_window = 0..0;
-                return;
-            }
-        };
-        let outcome = self.handle.with_buffer(|buffer| {
-            search::find_all_with_compiled(buffer, &self.search.params, compiled.as_ref())
-        });
-        self.search.matches = outcome.matches;
-        self.search.regex_error = outcome.regex_error;
-        self.search.buffer_version = version;
-        self.search.active_match =
-            search::active_match_index(&self.search.matches, self.handle.selection());
-        self.search.highlight_window = 0..0;
-        let _ = self.sync_highlight_window();
-    }
-
-    /// Updates `search.active_match` (or refreshes stale matches) and reports whether UI state changed.
-    pub fn sync_search_selection(&mut self) -> bool {
-        if !self.search.open {
-            return false;
-        }
-        if self.search.buffer_version != self.handle.version() {
-            self.refresh_search();
-            return true;
-        }
-        let next = search::active_match_index(&self.search.matches, self.handle.selection());
-        let match_changed = next != self.search.active_match;
-        self.search.active_match = next;
-        match_changed | self.sync_highlight_window()
-    }
-
-    /// Ensures `search.highlight_window` covers the current visible viewport.
-    pub fn sync_highlight_window(&mut self) -> bool {
-        if !self.uses_windowed_highlights() {
-            let had = !self.search.highlight_window.is_empty();
-            self.search.highlight_window = 0..0;
-            return had;
-        }
-        let line_count = self.handle.line_count();
-        let visible = self.handle.visible_line_range();
-        let start = visible.start.min(line_count);
-        let end = visible.end.max(start.saturating_add(1)).min(line_count);
-        self.expand_highlight_window_for(start..end, line_count)
-    }
-
-    fn sync_highlight_window_for_match(&mut self, found: CodeMatch) -> bool {
-        if !self.uses_windowed_highlights() {
-            let had = !self.search.highlight_window.is_empty();
-            self.search.highlight_window = 0..0;
-            return had;
-        }
-        let line_count = self.handle.line_count();
-        let visible = self.handle.visible_line_range();
-        let match_end = found.end.line.saturating_add(1).min(line_count);
-        let match_start = found.start.line.min(match_end);
-        let target = if visible.start <= match_start && match_start < visible.end {
-            visible.start.min(match_start)..visible.end.max(match_end).min(line_count)
-        } else {
-            match_start..match_end.max(match_start.saturating_add(1)).min(line_count)
-        };
-        self.expand_highlight_window_for(target, line_count)
-    }
-
-    fn expand_highlight_window_for(&mut self, target: Range<usize>, line_count: usize) -> bool {
-        if line_count == 0 || target.is_empty() {
-            return false;
-        }
-        let cur = &self.search.highlight_window;
-        if !cur.is_empty() && cur.start <= target.start && target.end <= cur.end {
-            return false;
-        }
-        let start = target.start.saturating_sub(HIGHLIGHT_OVERSCAN_LINES);
-        let end = target
-            .end
-            .saturating_add(HIGHLIGHT_OVERSCAN_LINES)
-            .min(line_count);
-        self.search.highlight_window = start..end;
-        true
-    }
-
-    pub fn invalidate_highlight_window(&mut self) {
-        if self.uses_windowed_highlights() {
-            self.search.highlight_window = 0..0;
-        }
-    }
-
-    /// Returns the search match slice and remapped active index for the editor view.
-    pub fn visible_search_highlights(&self) -> (Vec<CodeMatch>, Option<usize>) {
-        if !self.search.open || self.search.matches.is_empty() {
-            return (Vec::new(), None);
-        }
-        if self.search.matches.len() <= HIGHLIGHT_WINDOW_THRESHOLD {
-            return (self.search.matches.clone(), self.search.active_match);
-        }
-        let window = if self.search.highlight_window.is_empty() {
-            let vis = self.handle.visible_line_range();
-            let line_count = self.handle.line_count();
-            vis.start.saturating_sub(HIGHLIGHT_OVERSCAN_LINES)
-                ..vis
-                    .end
-                    .saturating_add(HIGHLIGHT_OVERSCAN_LINES)
-                    .min(line_count)
-        } else {
-            self.search.highlight_window.clone()
-        };
-        search::matches_in_line_range(&self.search.matches, window, self.search.active_match)
-    }
-
-    pub fn uses_windowed_highlights(&self) -> bool {
-        self.search.open && self.search.matches.len() > HIGHLIGHT_WINDOW_THRESHOLD
-    }
-
     pub fn go_to_line(&mut self, line: usize, col: usize) {
         self.handle.go_to_line(line, col);
         self.last_cursor_line_col = self.handle.cursor_line_col();
@@ -616,84 +497,6 @@ impl Document {
     fn sync_tracking(&mut self) {
         self.last_modified = self.handle.is_modified();
         self.last_cursor_line_col = self.handle.cursor_line_col();
-    }
-
-    fn ensure_search_current(&mut self) {
-        if self.search.params.query.is_empty() {
-            return;
-        }
-        if self.search.buffer_version == self.handle.version() {
-            let _ = self.sync_search_selection();
-        } else {
-            self.refresh_search();
-        }
-    }
-
-    pub fn select_match_at(&mut self, index: usize) {
-        let Some(found) = self.search.matches.get(index).copied() else {
-            return;
-        };
-        self.handle.set_selection(found.start, found.end);
-        self.last_cursor_line_col = self.handle.cursor_line_col();
-        self.search.active_match = Some(index);
-        let _ = self.sync_highlight_window_for_match(found);
-    }
-
-    pub fn find_next(&mut self) {
-        self.ensure_search_current();
-        let cursor = self.handle.cursor();
-        let selection = self.handle.selection();
-        if let Some(index) = search::next_match_index(&self.search.matches, cursor, selection) {
-            self.select_match_at(index);
-        }
-    }
-
-    pub fn find_previous(&mut self) {
-        self.ensure_search_current();
-        let cursor = self.handle.cursor();
-        let selection = self.handle.selection();
-        if let Some(index) = search::prev_match_index(&self.search.matches, cursor, selection) {
-            self.select_match_at(index);
-        }
-    }
-
-    pub fn replace_current(&mut self) {
-        self.ensure_search_current();
-        let compiled = self.search.compiled_regex().ok().flatten().cloned();
-        if let Some(index) = self.search.active_match
-            && let Some(target) = self.search.matches.get(index).copied()
-            && let Some(end) = search::replace_match_with_compiled(
-                &self.handle,
-                target,
-                &self.search.replacement,
-                &self.search.params,
-                compiled.as_ref(),
-            )
-        {
-            self.handle.set_cursor(end.line, end.col);
-            self.sync_tracking();
-            let _ = self.refresh_highlighter_if_first_line_changed();
-            self.refresh_search();
-            self.find_next();
-            return;
-        }
-        self.find_next();
-    }
-
-    pub fn replace_all(&mut self) -> usize {
-        self.ensure_search_current();
-        let compiled = self.search.compiled_regex().ok().flatten().cloned();
-        let count = search::replace_all_with_compiled(
-            &self.handle,
-            &self.search.matches,
-            &self.search.replacement,
-            &self.search.params,
-            compiled.as_ref(),
-        );
-        self.sync_tracking();
-        let _ = self.refresh_highlighter_if_first_line_changed();
-        self.refresh_search();
-        count
     }
 }
 
@@ -805,173 +608,4 @@ pub fn parse_line_col(text: &str) -> Option<(usize, Option<usize>)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::thread;
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn shorten_home_replaces_prefix_only_on_directory_boundary() {
-        let home = Path::new("/home/me");
-        assert_eq!(shorten_home(Path::new("/home/me"), home), "~");
-        assert_eq!(shorten_home(Path::new("/home/me/notes"), home), "~/notes");
-        assert_eq!(
-            shorten_home(Path::new("/home/meadow"), home),
-            "/home/meadow"
-        );
-        assert_eq!(shorten_home(Path::new("/etc"), home), "/etc");
-    }
-
-    #[test]
-    fn parse_line_col_accepts_one_based_line_and_optional_column() {
-        assert_eq!(parse_line_col("12"), Some((12, None)));
-        assert_eq!(parse_line_col(" 12:4 "), Some((12, Some(4))));
-        assert_eq!(parse_line_col("12:"), Some((12, None)));
-        assert_eq!(parse_line_col("0"), None);
-        assert_eq!(parse_line_col("3:0"), None);
-        assert_eq!(parse_line_col(""), None);
-        assert_eq!(parse_line_col("abc"), None);
-        assert_eq!(parse_line_col("3:x"), None);
-    }
-
-    #[test]
-    fn makefile_forces_tabs_even_when_insert_spaces_is_enabled() {
-        let config = Config {
-            insert_spaces: true,
-            ..Config::default()
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let make_path = dir.path().join("Makefile");
-        let rust_path = dir.path().join("main.rs");
-
-        let make_doc = Document::open_path(DocumentId(1), make_path, &config).unwrap();
-        assert!(make_doc.is_makefile());
-        assert!(!make_doc.effective_indent_with_spaces(true));
-
-        let rust_doc = Document::open_path(DocumentId(2), rust_path, &config).unwrap();
-        assert!(!rust_doc.is_makefile());
-        assert!(rust_doc.effective_indent_with_spaces(true));
-    }
-
-    #[test]
-    fn preserves_utf8_bom_and_crlf_line_endings() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("win.txt");
-        let mut raw = UTF8_BOM.to_vec();
-        raw.extend_from_slice(b"first\r\nsecond\r\n");
-        fs::write(&path, &raw).unwrap();
-
-        let config = Config::default();
-        let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
-        assert_eq!(doc.encoding, FileEncoding::Utf8Bom);
-        assert_eq!(doc.handle.line_ending(), LineEnding::CrLf);
-
-        doc.handle.set_cursor(0, 5);
-        doc.handle.insert("!");
-        assert_eq!(
-            doc.save_to_disk(None, false, &config).unwrap(),
-            SaveOutcome::Saved
-        );
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            b"\xEF\xBB\xBFfirst!\r\nsecond\r\n"
-        );
-    }
-
-    #[test]
-    fn nonexistent_path_opens_empty_and_creates_file_on_save() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("brand-new.txt");
-        let config = Config::default();
-
-        let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
-        assert!(doc.handle.is_empty());
-        assert!(!path.exists());
-
-        doc.handle.insert("hello");
-        assert_eq!(
-            doc.save_to_disk(None, false, &config).unwrap(),
-            SaveOutcome::Saved
-        );
-        assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
-    }
-
-    #[test]
-    fn detects_external_disk_changes_and_blocks_blind_overwrite() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.txt");
-        fs::write(&path, "initial").unwrap();
-        let config = Config::default();
-
-        let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
-        thread::sleep(Duration::from_millis(20));
-        fs::write(&path, "changed externally").unwrap();
-
-        assert!(doc.check_disk_change());
-        assert_eq!(doc.notice, Some(DiskNotice::ExternallyModified));
-        assert_eq!(
-            doc.save_to_disk(None, false, &config).unwrap(),
-            SaveOutcome::NeedsOverwriteConfirm
-        );
-
-        doc.reload_from_disk(&config).unwrap();
-        assert_eq!(doc.handle.text(), "changed externally");
-        assert_eq!(doc.notice, None);
-
-        fs::remove_file(&path).unwrap();
-        assert!(doc.check_disk_change());
-        assert_eq!(doc.notice, Some(DiskNotice::DeletedOnDisk));
-    }
-
-    #[test]
-    fn flags_invalid_utf8_with_lossy_notice() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("binary.bin");
-        fs::write(&path, [0x61, 0xff, 0x62]).unwrap();
-        let config = Config::default();
-
-        let doc = Document::open_path(DocumentId(1), path, &config).unwrap();
-        assert_eq!(doc.notice, Some(DiskNotice::LossyUtf8));
-        assert!(doc.handle.text().contains('\u{FFFD}'));
-    }
-
-    #[test]
-    fn path_from_uri_decodes_local_file_uris_and_rejects_remote_schemes() {
-        assert_eq!(
-            path_from_uri("file:///home/user/My%20Notes/caf%C3%A9.txt"),
-            Some(PathBuf::from("/home/user/My Notes/café.txt"))
-        );
-        assert_eq!(
-            path_from_uri("file://localhost/tmp/test.rs"),
-            Some(PathBuf::from("/tmp/test.rs"))
-        );
-        assert_eq!(path_from_uri("https://example.com/a.txt"), None);
-        assert_eq!(path_from_uri("file://remote-host/tmp/a.txt"), None);
-        assert_eq!(path_from_uri(""), None);
-    }
-
-    #[test]
-    fn dismissed_disk_notice_stays_hidden_until_file_changes_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dismiss.txt");
-        fs::write(&path, "v1").unwrap();
-        let config = Config::default();
-
-        let mut doc = Document::open_path(DocumentId(1), path.clone(), &config).unwrap();
-        thread::sleep(Duration::from_millis(20));
-        fs::write(&path, "v2-changed").unwrap();
-        assert!(doc.check_disk_change());
-        assert_eq!(doc.notice, Some(DiskNotice::ExternallyModified));
-
-        assert!(doc.dismiss_notice());
-        assert_eq!(doc.notice, None);
-        assert!(!doc.check_disk_change());
-        assert_eq!(doc.notice, None);
-
-        thread::sleep(Duration::from_millis(20));
-        fs::write(&path, "v3-changed-again").unwrap();
-        assert!(doc.check_disk_change());
-        assert_eq!(doc.notice, Some(DiskNotice::ExternallyModified));
-    }
-}
+mod tests;
