@@ -281,6 +281,7 @@ pub struct ChordApp {
     next_doc_id: u64,
     tab_drag: Option<TabDrag>,
     disk_poll_task: Option<Task>,
+    disk_poll_interval: Duration,
     preferences_window: Option<WindowId>,
     font_search: String,
     font_catalog_override: Option<Vec<FontFamilyInfo>>,
@@ -304,6 +305,7 @@ impl ChordApp {
             next_doc_id: 2,
             tab_drag: None,
             disk_poll_task: None,
+            disk_poll_interval: DISK_POLL_INTERVAL,
             preferences_window: None,
             font_search: String::new(),
             font_catalog_override: None,
@@ -313,6 +315,12 @@ impl ChordApp {
     #[cfg(test)]
     pub fn with_test_fonts(mut self, families: Vec<FontFamilyInfo>) -> Self {
         self.font_catalog_override = Some(families);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_disk_poll_interval(mut self, interval: Duration) -> Self {
+        self.disk_poll_interval = interval;
         self
     }
 
@@ -1501,6 +1509,7 @@ impl ChordApp {
         let targets: Vec<(WindowId, DocumentId, PathBuf)> = self
             .windows
             .iter()
+            .filter(|win| !win.window_state.suspended)
             .filter_map(|win| {
                 let doc = win.active_document()?;
                 doc.disk_stamp?;
@@ -1562,11 +1571,17 @@ impl ChordApp {
     }
 
     fn record_window_geometry(&mut self, win_id: WindowId, geom: &WindowGeometry) -> bool {
+        let was_suspended = self
+            .window(win_id)
+            .is_some_and(|win| win.window_state.suspended);
         let needs_rebuild = self
             .window_mut(win_id)
             .is_some_and(|win| win.apply_geometry(geom));
         if geom.state.active {
             self.active_window = Some(win_id);
+        }
+        if was_suspended && !geom.state.suspended {
+            self.spawn_disk_poll_for(win_id);
         }
         if win_id == self.main_window_id || self.window(self.main_window_id).is_none() {
             self.persist_window_geometry(geom);
@@ -1995,13 +2010,20 @@ impl App for ChordApp {
             .collect()
     }
 
-    fn subscriptions(&self, _cx: &Context) -> Vec<Subscription<Message>> {
+    fn subscriptions(&self, cx: &Context) -> Vec<Subscription<Message>> {
         let has_backed_file = self.windows.iter().any(|win| {
-            win.active_document()
-                .is_some_and(|doc| doc.path.is_some() && doc.disk_stamp.is_some())
+            let suspended = if win.id == self.main_window_id {
+                cx.suspended()
+            } else {
+                win.window_state.suspended
+            };
+            !suspended
+                && win
+                    .active_document()
+                    .is_some_and(|doc| doc.path.is_some() && doc.disk_stamp.is_some())
         });
         if has_backed_file {
-            vec![subscription::every(DISK_POLL_INTERVAL).map(|_| Message::PollDiskChanges)]
+            vec![subscription::every(self.disk_poll_interval).map(|_| Message::PollDiskChanges)]
         } else {
             Vec::new()
         }
