@@ -274,3 +274,16 @@ fn backward_scroll_and_direction_reversals_reuse_checkpoint_prefix_and_end_state
     );
     assert_window_matches_cold(&hl, &buffer, 96..136, true);
 }
+
+#[test]
+fn detect_syntax_truncates_huge_first_line_on_utf8_boundary() {
+    let shebang_tail = format!("#!/usr/bin/env bash {}", "é".repeat(2048));
+    assert_eq!(
+        detect_syntax_name(None, Some(&shebang_tail)),
+        "Bourne Again Shell (bash)"
+    );
+
+    // A mode/XML marker past the prefix limit must not trigger syntax detection.
+    let late_marker = format!("{} -*- mode: ruby -*-", " ".repeat(2048));
+    assert_eq!(detect_syntax_name(None, Some(&late_marker)), "Plain Text");
+}
