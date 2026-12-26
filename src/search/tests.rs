@@ -188,3 +188,53 @@ fn single_line_pattern_accepts_non_whitespace_and_rejects_multiline_escapes() {
     assert!(!is_single_line_pattern(r"a\Wb"));
     assert!(!is_single_line_pattern(r"a\nb"));
 }
+
+#[test]
+fn regex_and_literal_search_cap_matches_at_max_search_matches() {
+    let text = "a".repeat(MAX_SEARCH_MATCHES + 500);
+    let buffer = CodeBuffer::from_str(&text);
+
+    let per_line = find_all(
+        &buffer,
+        &SearchParams {
+            query: "a".to_owned(),
+            case_sensitive: true,
+            whole_word: false,
+            regex: true,
+        },
+    );
+    assert_eq!(per_line.matches.len(), MAX_SEARCH_MATCHES);
+
+    let multiline = find_all(
+        &buffer,
+        &SearchParams {
+            query: r"(?s)a".to_owned(),
+            case_sensitive: true,
+            whole_word: false,
+            regex: true,
+        },
+    );
+    assert_eq!(multiline.matches.len(), MAX_SEARCH_MATCHES);
+
+    let literal = find_all(
+        &buffer,
+        &SearchParams {
+            query: "a".to_owned(),
+            case_sensitive: true,
+            whole_word: false,
+            regex: false,
+        },
+    );
+    assert_eq!(literal.matches.len(), MAX_SEARCH_MATCHES);
+}
+
+#[test]
+fn compile_regex_rejects_oversized_pattern() {
+    let err = compile_regex(&SearchParams {
+        query: "a{10000}{10000}".to_owned(),
+        case_sensitive: true,
+        whole_word: false,
+        regex: true,
+    });
+    assert!(err.is_err());
+}
