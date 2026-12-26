@@ -5,6 +5,13 @@ use std::ops::Range;
 use meridian_toolkit::{CodeBuffer, CodeEditorHandle, CodeMatch, CodePos, SearchOptions};
 use regex::{Regex, RegexBuilder};
 
+/// Caps stored search matches so wide patterns on large files cannot exhaust memory.
+pub const MAX_SEARCH_MATCHES: usize = 100_000;
+/// Caps compiled regex program size to prevent pathological pattern expansion.
+const MAX_REGEX_SIZE_BYTES: usize = 2 * 1024 * 1024;
+/// Caps compiled regex DFA cache size to bound search memory.
+const MAX_REGEX_DFA_SIZE_BYTES: usize = 2 * 1024 * 1024;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchParams {
     pub query: String,
@@ -81,8 +88,10 @@ fn find_literal_all(buffer: &CodeBuffer, params: &SearchParams) -> SearchOutcome
     let options = SearchOptions::new()
         .case_sensitive(params.case_sensitive)
         .whole_word(params.whole_word);
+    let mut matches = buffer.find_matches(&params.query, options);
+    matches.truncate(MAX_SEARCH_MATCHES);
     SearchOutcome {
-        matches: buffer.find_matches(&params.query, options),
+        matches,
         regex_error: None,
     }
 }
@@ -96,6 +105,8 @@ pub fn compile_regex(params: &SearchParams) -> Result<Regex, regex::Error> {
     RegexBuilder::new(&pattern)
         .case_insensitive(!params.case_sensitive)
         .multi_line(true)
+        .size_limit(MAX_REGEX_SIZE_BYTES)
+        .dfa_size_limit(MAX_REGEX_DFA_SIZE_BYTES)
         .build()
 }
 
@@ -133,6 +144,9 @@ fn is_single_line_pattern(pattern: &str) -> bool {
 fn find_regex_matches_per_line(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeMatch> {
     let mut matches = Vec::new();
     for line_idx in 0..buffer.line_count() {
+        if matches.len() >= MAX_SEARCH_MATCHES {
+            break;
+        }
         let Some(line) = buffer.line(line_idx) else {
             continue;
         };
@@ -142,6 +156,9 @@ fn find_regex_matches_per_line(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeMa
                     CodePos::new(line_idx, found.start()),
                     CodePos::new(line_idx, found.end()),
                 ));
+                if matches.len() >= MAX_SEARCH_MATCHES {
+                    break;
+                }
             }
         }
     }
@@ -180,6 +197,7 @@ fn find_regex_matches_multiline(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeM
     regex
         .find_iter(&joined)
         .filter(|found| !found.is_empty())
+        .take(MAX_SEARCH_MATCHES)
         .map(|found| {
             CodeMatch::new(
                 offset_to_pos(&offsets, found.start()),
@@ -187,6 +205,11 @@ fn find_regex_matches_multiline(buffer: &CodeBuffer, regex: &Regex) -> Vec<CodeM
             )
         })
         .collect()
+}
+
+fn checked_byte_offset(haystack: &str, offsets: &[usize], pos: CodePos) -> Option<usize> {
+    let offset = offsets.get(pos.line)?.checked_add(pos.col)?;
+    (offset <= haystack.len() && haystack.is_char_boundary(offset)).then_some(offset)
 }
 
 /// Replaces one `target` match in `handle`, expanding regex captures when `params.regex` is set.
@@ -203,19 +226,33 @@ pub fn replace_match_with_compiled(
             let mut out = String::new();
             if target.start.line == target.end.line && is_single_line_pattern(&params.query) {
                 let line = buffer.line(target.start.line).unwrap_or("");
-                push_expanded_regex(
-                    regex,
-                    line,
-                    target.start.col,
-                    target.end.col,
-                    replacement,
-                    &mut out,
-                );
+                if target.start.col <= target.end.col
+                    && target.end.col <= line.len()
+                    && line.is_char_boundary(target.start.col)
+                    && line.is_char_boundary(target.end.col)
+                {
+                    push_expanded_regex(
+                        regex,
+                        line,
+                        target.start.col,
+                        target.end.col,
+                        replacement,
+                        &mut out,
+                    );
+                } else {
+                    out.push_str(replacement);
+                }
             } else {
                 let (joined, offsets) = normalized_text_and_offsets(buffer);
-                let start = offsets[target.start.line] + target.start.col;
-                let end = offsets[target.end.line] + target.end.col;
-                push_expanded_regex(regex, &joined, start, end, replacement, &mut out);
+                if let (Some(start), Some(end)) = (
+                    checked_byte_offset(&joined, &offsets, target.start),
+                    checked_byte_offset(&joined, &offsets, target.end),
+                ) && start <= end
+                {
+                    push_expanded_regex(regex, &joined, start, end, replacement, &mut out);
+                } else {
+                    out.push_str(replacement);
+                }
             }
             out
         })
@@ -260,24 +297,37 @@ pub fn replace_all_with_compiled(
     let (joined, offsets) = handle.with_buffer(normalized_text_and_offsets);
     let first = matches[0];
     let last = matches[matches.len() - 1];
-    let span_start = offsets[first.start.line] + first.start.col;
-    let span_end = offsets[last.end.line] + last.end.col;
+    let (Some(span_start), Some(span_end)) = (
+        checked_byte_offset(&joined, &offsets, first.start),
+        checked_byte_offset(&joined, &offsets, last.end),
+    ) else {
+        return 0;
+    };
+    if span_start > span_end {
+        return 0;
+    }
 
     let mut rebuilt = String::with_capacity(span_end.saturating_sub(span_start));
     let mut cursor = span_start;
+    let mut replaced = 0_usize;
     for found in matches {
-        let start = offsets[found.start.line] + found.start.col;
-        let end = offsets[found.end.line] + found.end.col;
-        if start < cursor || end > span_end {
+        let (Some(start), Some(end)) = (
+            checked_byte_offset(&joined, &offsets, found.start),
+            checked_byte_offset(&joined, &offsets, found.end),
+        ) else {
+            continue;
+        };
+        if start < cursor || end < start || end > span_end {
             continue;
         }
         rebuilt.push_str(&joined[cursor..start]);
         push_expanded_regex(regex, &joined, start, end, replacement, &mut rebuilt);
         cursor = end;
+        replaced += 1;
     }
     rebuilt.push_str(&joined[cursor..span_end]);
     handle.replace_range(first.start, last.end, &rebuilt);
-    matches.len()
+    replaced
 }
 
 fn push_expanded_regex(
