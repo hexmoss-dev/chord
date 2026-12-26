@@ -23,6 +23,8 @@ use self::cache::{HighlightCacheState, HighlightCtx, LineCheckpoint};
 
 const CHECKPOINT_STRIDE: usize = 16;
 const MAX_HIGHLIGHT_LINE_BYTES: usize = 16 * 1024;
+/// Caps line-0 prefix inspected by first-line syntax regexes so minified files do not stall open/edit.
+const MAX_FIRST_LINE_DETECT_BYTES: usize = 1024;
 const DARK_THEME: &str = "base16-ocean.dark";
 const LIGHT_THEME: &str = "InspiredGitHub";
 
@@ -80,8 +82,9 @@ fn detect_syntax(path: Option<&Path>, first_line: Option<&str>) -> &'static Synt
     }
     if let Some(line) = first_line {
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        if !trimmed.is_empty()
-            && let Some(syntax) = syntaxes.find_syntax_by_first_line(trimmed)
+        let prefix = &trimmed[..trimmed.floor_char_boundary(MAX_FIRST_LINE_DETECT_BYTES)];
+        if !prefix.is_empty()
+            && let Some(syntax) = syntaxes.find_syntax_by_first_line(prefix)
         {
             return syntax;
         }
