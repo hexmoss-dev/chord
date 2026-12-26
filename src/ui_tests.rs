@@ -1078,3 +1078,76 @@ fn disk_poll_pauses_while_suspended_and_resumes_when_unsuspended() {
         app.shows("The file changed on disk")
     });
 }
+
+#[test]
+fn fresh_window_gutter_starts_below_floating_toolbar_pills() {
+    let mut app = launch_app();
+    let doc_id = app.with(|state| state.main_window().active_document().unwrap().id);
+    let toolbar_bottom =
+        meridian_toolkit::toolbar_height(meridian_toolkit::style::Choices::default().corner_scale);
+
+    let (fill, rule) = app
+        .drawn_code_editor_gutter_of_key(("editor", doc_id.0))
+        .expect("fresh window line-number gutter drawn");
+    assert!(fill.width > 0.0 && fill.height > 0.0);
+    assert!(
+        fill.y >= toolbar_bottom - 0.5,
+        "fresh window gutter fill {fill:?} overlaps floating toolbar ending at {toolbar_bottom}"
+    );
+    assert!(
+        rule.y >= toolbar_bottom - 0.5,
+        "fresh window gutter rule {rule:?} overlaps floating toolbar ending at {toolbar_bottom}"
+    );
+
+    let mut text = String::new();
+    for idx in 1..=80 {
+        let _ = writeln!(text, "line {idx}");
+    }
+    let handle = active_handle(&app);
+    handle.load_text(&text);
+    app.resize(800.0, 400.0);
+
+    let (loaded_fill, loaded_rule) = app
+        .drawn_code_editor_gutter_of_key(("editor", doc_id.0))
+        .expect("unscrolled document gutter drawn");
+    assert!(
+        loaded_fill.y >= toolbar_bottom - 0.5 && loaded_rule.y >= toolbar_bottom - 0.5,
+        "unscrolled gutter ({loaded_fill:?}, {loaded_rule:?}) overlaps floating toolbar ({toolbar_bottom})"
+    );
+
+    let text_click_x = loaded_fill.x + loaded_fill.width + 12.0;
+    app.click_at(text_click_x, toolbar_bottom + 60.0);
+    assert!(handle.cursor_line_col().0 > 1);
+    app.click_at(text_click_x, toolbar_bottom + 12.0);
+    assert_eq!(handle.cursor_line_col().0, 1);
+
+    app.scroll(120.0);
+    assert!(handle.scroll_offset().1 >= toolbar_bottom);
+    let (scrolled_fill, scrolled_rule) = app
+        .drawn_code_editor_gutter_of_key(("editor", doc_id.0))
+        .expect("scrolled document gutter drawn");
+    assert!(
+        scrolled_fill.y <= 0.5 && scrolled_rule.y <= 0.5,
+        "scrolled gutter ({scrolled_fill:?}, {scrolled_rule:?}) must extend behind scrolled toolbar band"
+    );
+
+    app.scroll(-10_000.0);
+    let (restored_fill, restored_rule) = app
+        .drawn_code_editor_gutter_of_key(("editor", doc_id.0))
+        .expect("restored top gutter drawn");
+    assert!(
+        restored_fill.y >= toolbar_bottom - 0.5 && restored_rule.y >= toolbar_bottom - 0.5,
+        "gutter must clear floating toolbar again at scroll_y == 0: ({restored_fill:?}, {restored_rule:?})"
+    );
+
+    let win_id = app.with(|state| state.main_window().id);
+    app.send(Message::NewTab(win_id));
+    let tab2_id = app.with(|state| state.main_window().active_document().unwrap().id);
+    let (pinned_fill, _) = app
+        .drawn_code_editor_gutter_of_key(("editor", tab2_id.0))
+        .expect("pinned-header tab gutter drawn");
+    assert!(
+        pinned_fill.y > toolbar_bottom + 8.0,
+        "gutter with pinned tab bar must start below tab bar, got {pinned_fill:?}"
+    );
+}
