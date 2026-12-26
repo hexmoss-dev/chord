@@ -23,6 +23,7 @@ pub struct DiskPollResult {
     pub win_id: WindowId,
     pub doc_id: DocumentId,
     pub path: PathBuf,
+    pub expected: DiskStamp,
     pub stamp: Option<DiskStamp>,
 }
 
