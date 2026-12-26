@@ -32,7 +32,7 @@ static CONFIG_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Linux `O_NONBLOCK` flag so opening a FIFO returns immediately before `fstat` rejects it.
 #[cfg(target_os = "linux")]
-const O_NONBLOCK: i32 = {
+pub(crate) const O_NONBLOCK: i32 = {
     #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
     {
         0x0080
@@ -221,11 +221,7 @@ impl Config {
     }
 }
 
-fn read_config_bounded(path: &Path, max_bytes: u64) -> Result<Option<String>, ConfigError> {
-    let read_err = |source| ConfigError::Read {
-        path: path.to_owned(),
-        source,
-    };
+pub(crate) fn open_regular_nonblocking(path: &Path) -> io::Result<Option<(File, fs::Metadata)>> {
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(target_os = "linux")]
@@ -233,15 +229,26 @@ fn read_config_bounded(path: &Path, max_bytes: u64) -> Result<Option<String>, Co
     let file = match open.open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(read_err(source)),
+        Err(source) => return Err(source),
     };
-    let meta = file.metadata().map_err(read_err)?;
+    let meta = file.metadata()?;
     if !meta.is_file() {
-        return Err(read_err(io::Error::new(
+        return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a regular file",
-        )));
+        ));
     }
+    Ok(Some((file, meta)))
+}
+
+fn read_config_bounded(path: &Path, max_bytes: u64) -> Result<Option<String>, ConfigError> {
+    let read_err = |source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    let Some((file, meta)) = open_regular_nonblocking(path).map_err(read_err)? else {
+        return Ok(None);
+    };
     if meta.len() > max_bytes {
         return Err(read_err(config_too_large_error(max_bytes)));
     }

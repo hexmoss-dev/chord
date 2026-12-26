@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
-    io::Read,
+    io::{self, Read},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     process::Command,
     sync::mpsc,
@@ -296,6 +296,34 @@ fn rejects_non_regular_files_without_blocking() {
         panic!("opening a FIFO blocked instead of rejecting immediately");
     };
     assert_eq!(kind, Some(Ok(io::ErrorKind::InvalidInput)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn open_regular_file_uses_nonblocking_open_without_pre_open_stat() {
+    use std::os::fd::AsRawFd;
+
+    let dir = tempfile::tempdir().unwrap();
+    let regular = dir.path().join("sample.txt");
+    fs::write(&regular, "hello").unwrap();
+
+    let (file, meta) = open_regular_file(&regular)
+        .unwrap()
+        .expect("regular file must open");
+    assert!(meta.is_file());
+
+    let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).unwrap();
+    let flags_octal = fdinfo
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .expect("fdinfo must report flags")
+        .trim();
+    let flags = i32::from_str_radix(flags_octal, 8).expect("octal fdinfo flags");
+    assert_ne!(
+        flags & crate::config::O_NONBLOCK,
+        0,
+        "open_regular_file must open with O_NONBLOCK (got flags 0o{flags:o})"
+    );
 }
 
 #[test]
