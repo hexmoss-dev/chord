@@ -217,7 +217,10 @@ impl ChordApp {
             |name| name.to_string_lossy().into_owned(),
         );
         match doc.save_to_disk(target, force_overwrite, &config) {
-            Ok(SaveOutcome::Saved) => true,
+            Ok(SaveOutcome::Saved) => {
+                self.disk_poll_task = None;
+                true
+            }
             Ok(SaveOutcome::NeedsOverwriteConfirm) => {
                 win.pending_overwrite = Some(OverwriteConfirm {
                     doc_id,
@@ -376,15 +379,15 @@ impl ChordApp {
         if self.disk_poll_task.is_some() {
             return;
         }
-        let targets: Vec<(WindowId, DocumentId, PathBuf)> = self
+        let targets: Vec<(WindowId, DocumentId, PathBuf, DiskStamp)> = self
             .windows
             .iter()
             .filter(|win| !win.window_state.suspended)
             .filter_map(|win| {
                 let doc = win.active_document()?;
-                doc.disk_stamp?;
+                let expected = doc.disk_stamp?;
                 let path = doc.path.clone()?;
-                Some((win.id, doc.id, path))
+                Some((win.id, doc.id, path, expected))
             })
             .collect();
         self.start_disk_poll_task(targets);
@@ -396,27 +399,28 @@ impl ChordApp {
         }
         let target = self.window(win_id).and_then(|win| {
             let doc = win.active_document()?;
-            doc.disk_stamp?;
-            Some((win.id, doc.id, doc.path.clone()?))
+            let expected = doc.disk_stamp?;
+            Some((win.id, doc.id, doc.path.clone()?, expected))
         });
         if let Some(item) = target {
             self.start_disk_poll_task(vec![item]);
         }
     }
 
-    fn start_disk_poll_task(&mut self, targets: Vec<(WindowId, DocumentId, PathBuf)>) {
+    fn start_disk_poll_task(&mut self, targets: Vec<(WindowId, DocumentId, PathBuf, DiskStamp)>) {
         if targets.is_empty() {
             return;
         }
         self.disk_poll_task = Some(self.sender.spawn_blocking(move || {
             let results = targets
                 .into_iter()
-                .filter_map(|(win_id, doc_id, path)| {
+                .filter_map(|(win_id, doc_id, path, expected)| {
                     let stamp = DiskStamp::read(&path).ok()?;
                     Some(DiskPollResult {
                         win_id,
                         doc_id,
                         path,
+                        expected,
                         stamp,
                     })
                 })
@@ -433,6 +437,7 @@ impl ChordApp {
                 && let Some(win) = self.window_mut(win_id)
                 && let Some(doc) = win.document_mut(item.doc_id)
                 && doc.path.as_deref() == Some(item.path.as_path())
+                && doc.disk_stamp == Some(item.expected)
             {
                 changed |= doc.apply_disk_stamp(item.stamp);
             }
@@ -454,6 +459,8 @@ impl ChordApp {
                 win_id,
                 tr!("error-reload-file", name = name, reason = error.to_string()),
             );
+        } else {
+            self.disk_poll_task = None;
         }
     }
 }
