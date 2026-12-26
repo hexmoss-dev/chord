@@ -4,7 +4,7 @@
 
 Name:           chord
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.4.2
+Version:        0.4.3
 Release:        1%{?dist}
 Summary:        Edit text files
 
@@ -99,6 +99,10 @@ test -x %{buildroot}%{_bindir}/chord
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Sat Dec 26 2026 sachesi <xsachesi@pm.me> - 0.4.3-1
+- Pause disk change polling while windows are suspended, bound document and config reads, and save files atomically
+- Build against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.9.0
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.4.2-1
 - Build against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.8.3
 

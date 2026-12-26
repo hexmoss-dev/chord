@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.3" date="2026-12-26">
+      <description>
+        <p>Suspended windows pause disk change polling until resumed, document opens reject non-regular files and cap reads at 32 MiB, file and configuration saves write atomically off the UI thread while preserving permissions and symlinks, and Text Editor builds against meridian-toolkit 0.9.0.</p>
+        <p xml:lang="uk">Призупинені вікна припиняють опитування змін на диску до відновлення, відкриття документів відхиляє нерегулярні файли й обмежує читання 32 МіБ, збереження файлів і конфігурації виконується атомарно поза потоком інтерфейсу зі збереженням прав доступу й символічних посилань, а Текстовий редактор збирається з meridian-toolkit 0.9.0.</p>
+        <p xml:lang="ru">Приостановленные окна прекращают опрос изменений на диске до возобновления, открытие документов отклоняет нерегулярные файлы и ограничивает чтение 32 МиБ, сохранение файлов и конфигурации выполняется атомарно вне потока интерфейса с сохранением прав доступа и символических ссылок, а Текстовый редактор собирается с meridian-toolkit 0.9.0.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-24">
       <description>
         <p>Text Editor builds against meridian-toolkit 0.8.3 with unified adaptive glass surfaces and default 25% surface accent tinting.</p>
