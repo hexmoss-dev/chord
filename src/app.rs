@@ -7,7 +7,7 @@ mod files;
 pub mod message;
 pub mod window;
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use meridian_toolkit::{prelude::*, subscription};
 
@@ -27,7 +27,7 @@ const SEARCH_DEBOUNCE_DELAY: Duration = Duration::from_millis(120);
 
 pub struct ChordApp {
     sender: Sender<Message>,
-    config: Config,
+    config: Rc<Config>,
     config_saver: Option<ConfigSaver>,
     zoom: f32,
     main_window_id: WindowId,
@@ -51,7 +51,7 @@ impl ChordApp {
         let main_window = EditorWindow::new(main_id, first_doc, initial_width);
         Self {
             sender,
-            config,
+            config: Rc::new(config),
             config_saver: persist_config.then(|| ConfigSaver::background(Config::path())),
             zoom: 1.0,
             main_window_id: main_id,
@@ -172,7 +172,7 @@ impl ChordApp {
 
     fn persist_if_enabled(&self) {
         if let Some(saver) = &self.config_saver {
-            saver.save(self.config.clone());
+            saver.save((*self.config).clone());
         }
     }
 
@@ -242,11 +242,12 @@ impl ChordApp {
             || (!maximized
                 && (self.config.window_width != width || self.config.window_height != height));
         if changed {
-            self.config.window_maximized = maximized;
+            let config = Rc::make_mut(&mut self.config);
+            config.window_maximized = maximized;
             if !maximized {
-                self.config.window_width = width;
-                self.config.window_height = height;
-                self.config.sanitize_in_place();
+                config.window_width = width;
+                config.window_height = height;
+                config.sanitize_in_place();
             }
             self.persist_if_enabled();
         }
