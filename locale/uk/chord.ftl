@@ -68,6 +68,7 @@ alert-overwrite-body = Файл «{ $name }» змінила інша прогр
 goto-title = Перейти до рядка
 goto-hint = Курсор у рядку { $line } з { $total }.
 goto-placeholder = Рядок або рядок:стовпчик
+goto-invalid = Введіть додатний номер рядка або рядок:стовпчик.
 
 search-find-placeholder = Знайти
 search-replace-placeholder = Замінити

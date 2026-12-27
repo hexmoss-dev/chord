@@ -68,6 +68,7 @@ alert-overwrite-body = Файл «{ $name }» был изменён другой
 goto-title = Перейти к строке
 goto-hint = Курсор на строке { $line } из { $total }.
 goto-placeholder = Строка или строка:столбец
+goto-invalid = Введите положительный номер строки или строка:столбец.
 
 search-find-placeholder = Найти
 search-replace-placeholder = Заменить

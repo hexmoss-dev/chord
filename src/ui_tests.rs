@@ -1151,3 +1151,51 @@ fn fresh_window_gutter_starts_below_floating_toolbar_pills() {
         "gutter with pinned tab bar must start below tab bar, got {pinned_fill:?}"
     );
 }
+
+#[test]
+fn go_to_line_shows_inline_error_on_invalid_input() {
+    let mut app = launch_app();
+    app.type_into("Document Editor", "one\ntwo\nthree");
+    app.shortcut("<Control>l");
+    assert!(app.shows("Go to Line"));
+    assert!(!app.shows("Enter a positive line number, or line:column."));
+
+    app.type_into("Line or line:column", "abc");
+    assert!(
+        app.shows("Enter a positive line number, or line:column."),
+        "invalid go-to-line input must show inline error"
+    );
+
+    app.type_into("Line or line:column", "0");
+    assert!(
+        app.shows("Enter a positive line number, or line:column."),
+        "zero line must show inline error"
+    );
+
+    app.type_into("Line or line:column", "2:1");
+    assert!(!app.shows("Enter a positive line number, or line:column."));
+}
+
+#[test]
+fn find_entry_return_and_shift_return_step_matches() {
+    let mut app = launch_app();
+    app.type_into("Document Editor", "alpha beta alpha gamma alpha");
+    app.shortcut("<Control>f");
+    app.type_into("Find", "alpha");
+    assert!(app.shows("1 of 3"));
+
+    app.shortcut("Return");
+    assert!(app.shows("2 of 3"));
+
+    app.shortcut("<Shift>Return");
+    assert!(
+        app.shows("1 of 3"),
+        "Shift+Return in Find must step to previous match"
+    );
+
+    app.shortcut("<Shift>Return");
+    assert!(
+        app.shows("3 of 3"),
+        "Shift+Return from first match must wrap to last match"
+    );
+}
