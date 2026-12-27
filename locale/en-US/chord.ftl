@@ -67,6 +67,7 @@ alert-overwrite-body = “{ $name }” was changed by another program after it w
 goto-title = Go to Line
 goto-hint = The cursor is on line { $line } of { $total }.
 goto-placeholder = Line or line:column
+goto-invalid = Enter a positive line number, or line:column.
 
 search-find-placeholder = Find
 search-replace-placeholder = Replace

@@ -188,7 +188,6 @@ fn build_find_entry_pill(win_id: WindowId, doc: &Document, narrow: bool) -> View
         .placeholder(tr!("search-find-placeholder"))
         .accessible_name(tr!("search-find-placeholder"))
         .on_input(move |text| Message::SearchQueryChanged(win_id, text))
-        .on_submit(Message::FindNext(win_id))
         .align(Align::Fill, Align::Center)
         .margin(Insets::x(10.0))
         .key(("find-entry", win_id.0));
@@ -198,6 +197,24 @@ fn build_find_entry_pill(win_id: WindowId, doc: &Document, narrow: bool) -> View
         .clip()
         .background(Paint::Foreground(0.1))
         .focus_within()
+        .on_key(move |key| {
+            if !key.pressed
+                || !matches!(
+                    key.keysym,
+                    Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter
+                )
+                || key.modifiers.control
+                || key.modifiers.alt
+                || key.modifiers.logo
+            {
+                return None;
+            }
+            Some(if key.modifiers.shift {
+                Message::FindPrevious(win_id)
+            } else {
+                Message::FindNext(win_id)
+            })
+        })
         .expand_width()
         .into();
     if let Some(error) = &doc.search.regex_error {
@@ -571,6 +588,7 @@ pub fn build_go_to_line_dialog(
     total_lines: usize,
 ) -> View<Message> {
     let valid = parse_line_col(&state.input).is_some();
+    let invalid = !state.input.trim().is_empty() && !valid;
     let mut input_field = entry(&state.input)
         .placeholder(tr!("goto-placeholder"))
         .accessible_name(tr!("goto-placeholder"))
@@ -582,19 +600,30 @@ pub fn build_go_to_line_dialog(
     if valid {
         input_field = input_field.on_submit(Message::GoToLineConfirm(win_id));
     }
-    let field_pill = overlay![input_field]
+    let mut field_pill: View<Message> = overlay![input_field]
         .min_size(0.0, SEARCH_FIELD_HEIGHT)
         .radius(SEARCH_FIELD_RADIUS)
         .clip()
         .background(Paint::Foreground(0.1))
         .focus_within()
-        .expand_width();
+        .expand_width()
+        .into();
+    if invalid {
+        field_pill = field_pill.border(1.0, paint::ERROR);
+    }
 
+    let error_label = invalid.then(|| {
+        label(tr!("goto-invalid"))
+            .font(Font::SMALL)
+            .color(paint::ERROR)
+            .wrap()
+    });
     let content = col![
         label(tr!("goto-hint", line = current_line, total = total_lines))
             .wrap()
             .opacity(DIM),
         field_pill,
+        ..error_label,
     ]
     .spacing(12.0)
     .margin(Insets::xy(24.0, 12.0));
