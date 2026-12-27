@@ -287,3 +287,31 @@ fn detect_syntax_truncates_huge_first_line_on_utf8_boundary() {
     let late_marker = format!("{} -*- mode: ruby -*-", " ".repeat(2048));
     assert_eq!(detect_syntax_name(None, Some(&late_marker)), "Plain Text");
 }
+
+#[test]
+fn single_line_middle_edit_preserves_window_and_tracks_multiline_changes() {
+    use std::fmt::Write;
+    let mut source = String::new();
+    for idx in 0..80 {
+        let _ = writeln!(source, "pub fn item_{idx}(x: i32) -> i32 {{ x + {idx} }}");
+    }
+    let mut buffer = CodeBuffer::from_str(&source);
+    let hl = SyntectHighlighter::for_document(Some(Path::new("edit.rs")), None);
+
+    hl.prepare(&buffer, 10..70, true);
+    let gen_before = hl.generation();
+    let parsed_before = hl.cache.borrow().parsed_lines;
+
+    buffer.set_cursor(35, 36);
+    buffer.insert(" + 1");
+    hl.prepare(&buffer, 10..70, true);
+    assert_eq!(hl.cache.borrow().parsed_lines - parsed_before, 1);
+    assert_eq!(hl.generation(), gen_before);
+    assert_window_matches_cold(&hl, &buffer, 10..70, true);
+
+    buffer.set_cursor(35, 0);
+    buffer.insert("/* ");
+    hl.prepare(&buffer, 10..70, true);
+    assert!(hl.generation() > gen_before);
+    assert_window_matches_cold(&hl, &buffer, 10..70, true);
+}
