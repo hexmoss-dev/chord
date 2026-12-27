@@ -614,6 +614,16 @@ fn large_file_search_windows_highlights_debounces_edits_and_skips_noop_updates()
 
     app.shortcut("<Control>f");
     app.type_into("Find", "token");
+    app.run_until("debounced search results", |driver| {
+        driver.with(|state| {
+            state
+                .main_window()
+                .active_document()
+                .unwrap()
+                .search_debounce_timer
+                .is_none()
+        })
+    });
     app.with(|state| {
         let doc = state.main_window().active_document().unwrap();
         assert_eq!(doc.search.matches.len(), 5_000);
@@ -939,6 +949,16 @@ fn search_highlight_window_tracks_scrolled_viewport_and_reflow() {
 
     app.shortcut("<Control>f");
     app.type_into("Find", "token");
+    app.run_until("debounced search results", |driver| {
+        driver.with(|state| {
+            state
+                .main_window()
+                .active_document()
+                .unwrap()
+                .search_debounce_timer
+                .is_none()
+        })
+    });
     app.scroll(22_000.0);
 
     let visible = handle.visible_line_range();
@@ -1198,4 +1218,50 @@ fn find_entry_return_and_shift_return_step_matches() {
         app.shows("3 of 3"),
         "Shift+Return from first match must wrap to last match"
     );
+}
+
+#[test]
+fn large_document_find_query_debounces_and_clears_immediately_when_empty() {
+    let mut text = String::new();
+    for idx in 0..2_200 {
+        let _ = writeln!(text, "line {idx} needle_{}", idx % 10);
+    }
+    let mut app = launch_app();
+    let handle = active_handle(&app);
+    handle.load_text(&text);
+
+    app.shortcut("<Control>f");
+    let win_id = app.with(|state| state.main_window().id);
+    let doc_id = app.with(|state| state.main_window().active_document().unwrap().id);
+    let version = app.with(|state| {
+        state
+            .main_window()
+            .active_document()
+            .unwrap()
+            .handle
+            .version()
+    });
+
+    app.send(Message::SearchQueryChanged(win_id, "needle_5".to_owned()));
+    assert!(
+        app.with(|state| {
+            let doc = state.main_window().active_document().unwrap();
+            doc.search_debounce_timer.is_some() && doc.search.matches.is_empty()
+        }),
+        "large-document search query should arm debounce timer before scanning"
+    );
+
+    app.send(Message::SearchDebounceFired(win_id, doc_id, version, true));
+    assert!(app.with(|state| {
+        let doc = state.main_window().active_document().unwrap();
+        doc.search_debounce_timer.is_none()
+            && doc.search.matches.len() == 220
+            && doc.search.active_match == Some(0)
+    }));
+
+    app.send(Message::SearchQueryChanged(win_id, String::new()));
+    assert!(app.with(|state| {
+        let doc = state.main_window().active_document().unwrap();
+        doc.search_debounce_timer.is_none() && doc.search.matches.is_empty()
+    }));
 }

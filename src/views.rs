@@ -408,7 +408,7 @@ struct ActiveEditorParts {
     active_match: Option<usize>,
     indent_with_spaces: bool,
     uses_windowed_highlights: bool,
-    config: Config,
+    config: Rc<Config>,
     zoom: f32,
     status: View<Message>,
 }
@@ -418,7 +418,11 @@ pub struct EditorAreaParts {
     active: Option<ActiveEditorParts>,
 }
 
-pub fn prepare_editor_area(window: &EditorWindow, config: &Config, zoom: f32) -> EditorAreaParts {
+pub fn prepare_editor_area(
+    window: &EditorWindow,
+    config: &Rc<Config>,
+    zoom: f32,
+) -> EditorAreaParts {
     let active = window.active_document().map(|doc| {
         let (highlights, active_match) = doc.visible_search_highlights();
         ActiveEditorParts {
@@ -429,7 +433,7 @@ pub fn prepare_editor_area(window: &EditorWindow, config: &Config, zoom: f32) ->
             active_match,
             indent_with_spaces: doc.effective_indent_with_spaces(config.insert_spaces),
             uses_windowed_highlights: doc.uses_windowed_highlights(),
-            config: config.clone(),
+            config: Rc::clone(config),
             zoom,
             status: build_status_bar(window.id, doc, config, zoom, window.width),
         }
@@ -453,7 +457,7 @@ impl EditorAreaParts {
             .shade_alternate_lines(parts.config.shade_alternate_lines)
             .highlight_current_line(parts.config.highlight_current_line)
             .word_wrap(parts.config.word_wrap)
-            .font_family(parts.config.font_family)
+            .font_family(parts.config.font_family.clone())
             .font_size(effective_font_size(parts.config.font_size, parts.zoom))
             .indent_with_spaces(parts.indent_with_spaces)
             .tab_width(parts.config.tab_width)

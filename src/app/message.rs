@@ -45,7 +45,7 @@ pub enum Message {
     BufferChanged(WindowId, DocumentId),
     CursorMoved(WindowId, DocumentId),
     ViewportScrolled(WindowId, DocumentId),
-    SearchDebounceFired(WindowId, DocumentId, u64),
+    SearchDebounceFired(WindowId, DocumentId, u64, bool),
     ShowFind(WindowId, bool),
     CloseSearch(WindowId),
     ToggleReplaceBar(WindowId),

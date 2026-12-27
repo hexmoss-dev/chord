@@ -338,16 +338,24 @@ impl ChordApp {
         };
         doc.search_debounce_timer = None;
         doc.search.params.query = text;
-        doc.refresh_search();
-        if !doc.search.matches.is_empty() {
-            let cursor = doc.handle.cursor();
-            let selection = doc.handle.selection().map(|(start, _)| (start, start));
-            if let Some(idx) =
-                crate::search::next_match_index(&doc.search.matches, cursor, selection)
+        if !doc.search.params.query.is_empty()
+            && doc.handle.line_count() > SEARCH_DEBOUNCE_LINE_THRESHOLD
+        {
+            let doc_id = doc.id;
+            let version = doc.handle.version();
+            let timer = self.sender.after(
+                SEARCH_DEBOUNCE_DELAY,
+                Message::SearchDebounceFired(win_id, doc_id, version, true),
+            );
+            if let Some(win) = self.window_mut(win_id)
+                && let Some(doc) = win.document_mut(doc_id)
             {
-                doc.select_match_at(idx);
+                doc.search_debounce_timer = Some(timer);
             }
+            return;
         }
+        doc.refresh_search();
+        jump_to_next_search_match(doc);
     }
 
     fn update_active_search(&mut self, win_id: WindowId, apply: impl FnOnce(&mut Document)) {
@@ -398,6 +406,21 @@ impl ChordApp {
         }
     }
 
+    fn update_active_search_flushed(
+        &mut self,
+        win_id: WindowId,
+        apply: impl FnOnce(&mut Document),
+    ) {
+        if let Some(win) = self.window_mut(win_id)
+            && let Some(doc) = win.active_document_mut()
+        {
+            if doc.search_debounce_timer.take().is_some() {
+                doc.refresh_search();
+            }
+            apply(doc);
+        }
+    }
+
     fn update_search_actions(&mut self, message: &Message) -> bool {
         match *message {
             Message::ToggleSearchCase(win_id) => self.update_active_search(win_id, |doc| {
@@ -412,14 +435,16 @@ impl ChordApp {
                 doc.search.params.regex = !doc.search.params.regex;
                 doc.refresh_search();
             }),
-            Message::FindNext(win_id) => self.update_active_search(win_id, Document::find_next),
+            Message::FindNext(win_id) => {
+                self.update_active_search_flushed(win_id, Document::find_next);
+            }
             Message::FindPrevious(win_id) => {
-                self.update_active_search(win_id, Document::find_previous);
+                self.update_active_search_flushed(win_id, Document::find_previous);
             }
             Message::ReplaceOne(win_id) => {
-                self.update_active_search(win_id, Document::replace_current);
+                self.update_active_search_flushed(win_id, Document::replace_current);
             }
-            Message::ReplaceAll(win_id) => self.update_active_search(win_id, |doc| {
+            Message::ReplaceAll(win_id) => self.update_active_search_flushed(win_id, |doc| {
                 let _ = doc.replace_all();
             }),
             _ => return false,
@@ -444,7 +469,7 @@ impl ChordApp {
             }
             Message::FontSearchChanged(query) => self.font_search = query,
             Message::SetFontFamily(family) => {
-                self.config.font_family = family
+                std::rc::Rc::make_mut(&mut self.config).font_family = family
                     .map(|name| name.trim().to_owned())
                     .filter(|name| !name.is_empty());
                 self.font_search.clear();
@@ -452,8 +477,9 @@ impl ChordApp {
                 self.persist_if_enabled();
             }
             Message::SetFontSize(points) => {
-                self.config.font_size = points;
-                self.config.sanitize_in_place();
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.font_size = points;
+                config.sanitize_in_place();
                 self.invalidate_all_highlight_windows();
                 self.persist_if_enabled();
             }
@@ -472,29 +498,36 @@ impl ChordApp {
     fn update_editor_option(&mut self, message: &Message) {
         match *message {
             Message::ToggleLineNumbers => {
-                self.config.show_line_numbers = !self.config.show_line_numbers;
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.show_line_numbers = !config.show_line_numbers;
             }
             Message::ToggleHighlightCurrentLine => {
-                self.config.highlight_current_line = !self.config.highlight_current_line;
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.highlight_current_line = !config.highlight_current_line;
             }
             Message::ToggleWordWrap => {
-                self.config.word_wrap = !self.config.word_wrap;
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.word_wrap = !config.word_wrap;
                 self.invalidate_all_highlight_windows();
             }
             Message::ToggleShadeAlternateLines => {
-                self.config.shade_alternate_lines = !self.config.shade_alternate_lines;
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.shade_alternate_lines = !config.shade_alternate_lines;
             }
             Message::SetTabWidth(width) => {
-                self.config.tab_width = width;
-                self.config.sanitize_in_place();
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.tab_width = width;
+                config.sanitize_in_place();
                 self.sync_all_documents_to_config();
             }
             Message::ToggleInsertSpaces => {
-                self.config.insert_spaces = !self.config.insert_spaces;
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.insert_spaces = !config.insert_spaces;
                 self.sync_all_documents_to_config();
             }
             Message::ToggleAutoIndent => {
-                self.config.auto_indent = !self.config.auto_indent;
+                let config = std::rc::Rc::make_mut(&mut self.config);
+                config.auto_indent = !config.auto_indent;
                 self.sync_all_documents_to_config();
             }
             _ => return,
@@ -655,7 +688,7 @@ impl ChordApp {
         if let Some(version) = schedule_debounce {
             let timer = self.sender.after(
                 SEARCH_DEBOUNCE_DELAY,
-                Message::SearchDebounceFired(owner_win, doc_id, version),
+                Message::SearchDebounceFired(owner_win, doc_id, version, false),
             );
             if let Some(win) = self.window_mut(owner_win)
                 && let Some(doc) = win.document_mut(doc_id)
@@ -700,8 +733,8 @@ impl ChordApp {
             Message::BufferChanged(win_id, doc_id) => self.on_buffer_changed(win_id, doc_id),
             Message::CursorMoved(win_id, doc_id) => self.on_cursor_moved(win_id, doc_id),
             Message::ViewportScrolled(win_id, doc_id) => self.on_viewport_scrolled(win_id, doc_id),
-            Message::SearchDebounceFired(win_id, doc_id, ver) => {
-                self.on_search_debounce_fired(win_id, doc_id, ver)
+            Message::SearchDebounceFired(win_id, doc_id, ver, jump) => {
+                self.on_search_debounce_fired(win_id, doc_id, ver, jump)
             }
             _ => false,
         }
@@ -712,6 +745,7 @@ impl ChordApp {
         win_id: WindowId,
         doc_id: DocumentId,
         version: u64,
+        jump_to_match: bool,
     ) -> bool {
         let Some(owner_win) = self.resolve_doc_window(win_id, doc_id) else {
             return false;
@@ -727,6 +761,19 @@ impl ChordApp {
             return false;
         }
         doc.refresh_search();
+        if jump_to_match {
+            jump_to_next_search_match(doc);
+        }
         true
+    }
+}
+
+fn jump_to_next_search_match(doc: &mut Document) {
+    if !doc.search.matches.is_empty() {
+        let cursor = doc.handle.cursor();
+        let selection = doc.handle.selection().map(|(start, _)| (start, start));
+        if let Some(idx) = crate::search::next_match_index(&doc.search.matches, cursor, selection) {
+            doc.select_match_at(idx);
+        }
     }
 }
