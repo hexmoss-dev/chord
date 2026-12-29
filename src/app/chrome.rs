@@ -1,7 +1,7 @@
 use meridian_toolkit::prelude::*;
 
 use super::{
-    ChordApp,
+    ChordApp, menu_bar,
     message::Message,
     window::{EditorWindow, WindowId},
 };
@@ -34,6 +34,8 @@ impl ChordApp {
             win_id,
             window_title: window_title_for(window),
             menu: self.build_window_menu(win_id, doc_toolbar.is_some()),
+            menu_bar: menu_bar::build(window, &self.config, self.zoom),
+            app_menu_preferences: menu_bar::app_menu_preferences(win_id),
             overlays: self.build_window_overlays(window),
             drop_hover: window.drop_hover,
             pinned: views::build_pinned_header(window, taking_tab, dragged_tab),
@@ -43,24 +45,9 @@ impl ChordApp {
     }
 
     fn build_window_menu(&self, win_id: WindowId, has_doc: bool) -> Vec<Vec<MenuItem<Message>>> {
-        let mut file_section = vec![
-            MenuItem::new(tr!("action-new-window"), Message::NewWindow)
-                .shortcut("<Control><Shift>n"),
-            MenuItem::new(tr!("action-open-ellipsis"), Message::ChooseFiles(win_id))
-                .shortcut("<Control>o"),
-        ];
-        if has_doc {
-            file_section.push(
-                MenuItem::new(tr!("action-save-as"), Message::SaveActive(win_id, true))
-                    .shortcut("<Control><Shift>s"),
-            );
-        }
-
-        let mut sections = vec![file_section];
+        let mut sections = Vec::new();
         if has_doc {
             sections.push(vec![
-                MenuItem::new(tr!("action-find-replace"), Message::ShowFind(win_id, true))
-                    .shortcut("<Control>h"),
                 MenuItem::new(tr!("action-go-to-line"), Message::ShowGoToLine(win_id))
                     .shortcut("<Control>l"),
             ]);
@@ -70,10 +57,6 @@ impl ChordApp {
                 .checked(self.config.word_wrap),
             MenuItem::new(tr!("action-show-line-numbers"), Message::ToggleLineNumbers)
                 .checked(self.config.show_line_numbers),
-        ]);
-        sections.push(vec![
-            MenuItem::new(tr!("action-preferences"), Message::OpenPreferences(win_id))
-                .shortcut("<Control>comma"),
         ]);
         sections
     }
@@ -121,6 +104,8 @@ pub(super) struct WindowChrome {
     win_id: WindowId,
     window_title: String,
     menu: Vec<Vec<MenuItem<Message>>>,
+    menu_bar: Vec<TopMenu<Message>>,
+    app_menu_preferences: MenuItem<Message>,
     overlays: Vec<View<Message>>,
     drop_hover: bool,
     pinned: Option<View<Message>>,
@@ -138,6 +123,8 @@ impl WindowChrome {
         let win_id = self.win_id;
         let window_title = self.window_title;
         let menu = self.menu;
+        let menu_bar = self.menu_bar;
+        let app_menu_preferences = self.app_menu_preferences;
         let overlays = self.overlays;
         let page = Self::build_page(
             win_id,
@@ -150,6 +137,8 @@ impl WindowChrome {
         let body = Body::page(page)
             .window_title(window_title)
             .menu(menu)
+            .menu_bar(menu_bar)
+            .app_menu_preferences(app_menu_preferences)
             .on_close(Message::RequestCloseWindow(win_id))
             .over(overlays);
         attach_shortcuts(body, win_id)

@@ -673,6 +673,7 @@ impl ChordApp {
             return false;
         };
         let modified_changed = doc.take_modified_changed();
+        let edit_state_changed = doc.take_edit_state_changed();
         let syntax_changed = doc.refresh_highlighter_if_first_line_changed();
         let mut search_changed = false;
         let mut schedule_debounce = None;
@@ -696,7 +697,7 @@ impl ChordApp {
                 doc.search_debounce_timer = Some(timer);
             }
         }
-        modified_changed || syntax_changed || search_changed || goto_open
+        modified_changed || edit_state_changed || syntax_changed || search_changed || goto_open
     }
 
     fn on_cursor_moved(&mut self, win_id: WindowId, doc_id: DocumentId) -> bool {
@@ -711,12 +712,143 @@ impl ChordApp {
             return false;
         };
         let cursor_changed = doc.take_cursor_changed();
+        let selection_changed = doc.take_selection_changed();
         let search_changed = if doc.search_debounce_timer.is_some() {
             false
         } else {
             doc.sync_search_selection()
         };
-        cursor_changed || search_changed || goto_open
+        cursor_changed || selection_changed || search_changed || goto_open
+    }
+
+    pub(super) fn update_edit_actions(&mut self, message: Message) -> bool {
+        match message {
+            Message::Undo(win_id) => self.run_history_edit(win_id, false),
+            Message::Redo(win_id) => self.run_history_edit(win_id, true),
+            Message::Cut(win_id) => self.cut_active_selection(win_id),
+            Message::Copy(win_id) => self.copy_active_selection(win_id),
+            Message::Paste(win_id) => self.request_paste_into_active(win_id),
+            Message::PasteText(win_id, doc_id, text) => {
+                self.apply_pasted_text(win_id, doc_id, text)
+            }
+            Message::SelectAll(win_id) => self.select_all_active(win_id),
+            _ => false,
+        }
+    }
+
+    fn run_history_edit(&mut self, win_id: WindowId, redo: bool) -> bool {
+        let changed = self
+            .window_mut(win_id)
+            .and_then(EditorWindow::active_document_mut)
+            .is_some_and(|doc| {
+                let applied = if redo {
+                    doc.handle.redo()
+                } else {
+                    doc.handle.undo()
+                };
+                if applied {
+                    doc.finish_programmatic_edit();
+                }
+                applied
+            });
+        if changed {
+            self.focus_active_editor(win_id);
+        }
+        changed
+    }
+
+    fn cut_active_selection(&mut self, win_id: WindowId) -> bool {
+        let copied = self
+            .window_mut(win_id)
+            .and_then(EditorWindow::active_document_mut)
+            .and_then(|doc| {
+                let (start, end) = doc.handle.selection()?;
+                let text = doc.handle.selected_text()?;
+                doc.handle.replace_range(start, end, "");
+                doc.finish_programmatic_edit();
+                Some(text)
+            });
+        let Some(text) = copied else {
+            return false;
+        };
+        self.sender.copy_text(text);
+        self.focus_active_editor(win_id);
+        true
+    }
+
+    fn copy_active_selection(&self, win_id: WindowId) -> bool {
+        if let Some(text) = self
+            .window(win_id)
+            .and_then(EditorWindow::active_document)
+            .and_then(|doc| doc.handle.selected_text())
+        {
+            self.sender.copy_text(text);
+            self.focus_active_editor(win_id);
+        }
+        false
+    }
+
+    fn request_paste_into_active(&self, win_id: WindowId) -> bool {
+        if let Some(doc_id) = self
+            .window(win_id)
+            .and_then(EditorWindow::active_document)
+            .map(|doc| doc.id)
+        {
+            self.sender
+                .read_clipboard_text(move |text| Message::PasteText(win_id, doc_id, text));
+        }
+        false
+    }
+
+    fn apply_pasted_text(
+        &mut self,
+        win_id: WindowId,
+        doc_id: DocumentId,
+        text: Option<String>,
+    ) -> bool {
+        let Some(raw) = text else {
+            return false;
+        };
+        let clean: String = raw
+            .chars()
+            .filter(|&ch| ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control())
+            .collect();
+        let applied = self
+            .window_mut(win_id)
+            .and_then(EditorWindow::active_document_mut)
+            .filter(|doc| doc.id == doc_id)
+            .is_some_and(|doc| {
+                if clean.is_empty() && doc.handle.selection().is_none() {
+                    return false;
+                }
+                doc.handle.insert(&clean);
+                doc.finish_programmatic_edit();
+                true
+            });
+        if applied {
+            self.focus_active_editor(win_id);
+        }
+        applied
+    }
+
+    fn select_all_active(&mut self, win_id: WindowId) -> bool {
+        let selected = self
+            .window_mut(win_id)
+            .and_then(EditorWindow::active_document_mut)
+            .is_some_and(|doc| {
+                if doc.handle.is_empty() {
+                    return false;
+                }
+                doc.handle.select_all();
+                let _ = doc.take_cursor_changed();
+                let _ = doc.take_selection_changed();
+                let _ = doc.sync_search_selection();
+                true
+            });
+        if selected {
+            self.focus_active_editor(win_id);
+        }
+        selected
     }
 
     fn on_viewport_scrolled(&mut self, win_id: WindowId, doc_id: DocumentId) -> bool {
