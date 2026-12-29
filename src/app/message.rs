@@ -46,6 +46,13 @@ pub enum Message {
     CursorMoved(WindowId, DocumentId),
     ViewportScrolled(WindowId, DocumentId),
     SearchDebounceFired(WindowId, DocumentId, u64, bool),
+    Undo(WindowId),
+    Redo(WindowId),
+    Cut(WindowId),
+    Copy(WindowId),
+    Paste(WindowId),
+    PasteText(WindowId, DocumentId, Option<String>),
+    SelectAll(WindowId),
     ShowFind(WindowId, bool),
     CloseSearch(WindowId),
     ToggleReplaceBar(WindowId),
@@ -88,6 +95,19 @@ impl Message {
                 | Self::CursorMoved(..)
                 | Self::ViewportScrolled(..)
                 | Self::SearchDebounceFired(..)
+        )
+    }
+
+    pub(super) fn is_edit_action(&self) -> bool {
+        matches!(
+            self,
+            Self::Undo(_)
+                | Self::Redo(_)
+                | Self::Cut(_)
+                | Self::Copy(_)
+                | Self::Paste(_)
+                | Self::PasteText(..)
+                | Self::SelectAll(_)
         )
     }
 

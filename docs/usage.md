@@ -55,5 +55,6 @@ Open Preferences (`Ctrl+,`) to configure the monospace editor font family, base 
 | `Ctrl+0`, `Ctrl+KP_0` | Reset zoom to 100% |
 | `Ctrl+Shift+N` | New window |
 | `Ctrl+,` | Preferences |
+| `F10` | Menu bar, or window menu when no global menu is shown |
 | `Ctrl+Shift+W` | Close window |
 | `Ctrl+Q` | Quit |

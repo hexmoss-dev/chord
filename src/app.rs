@@ -4,6 +4,7 @@
 mod actions;
 mod chrome;
 mod files;
+mod menu_bar;
 pub mod message;
 pub mod window;
 
@@ -268,6 +269,7 @@ impl App for ChordApp {
     fn update_changed(&mut self, message: Message) -> bool {
         match message {
             msg if msg.is_editor_event() => self.update_editor_events(&msg),
+            msg if msg.is_edit_action() => self.update_edit_actions(msg),
             Message::WindowGeometryChanged(win_id, geom) => {
                 self.record_window_geometry(win_id, &geom)
             }

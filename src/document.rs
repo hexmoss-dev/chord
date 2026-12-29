@@ -152,6 +152,23 @@ enum ObservedDiskState {
     Missing,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct EditStateSnapshot {
+    can_undo: bool,
+    can_redo: bool,
+    has_selection: bool,
+}
+
+impl EditStateSnapshot {
+    fn from_handle(handle: &CodeEditorHandle) -> Self {
+        Self {
+            can_undo: handle.can_undo(),
+            can_redo: handle.can_redo(),
+            has_selection: handle.selection().is_some(),
+        }
+    }
+}
+
 pub struct Document {
     pub id: DocumentId,
     pub path: Option<PathBuf>,
@@ -167,6 +184,7 @@ pub struct Document {
     cached_tooltip: String,
     first_line_version: u64,
     last_modified: bool,
+    last_edit_state: EditStateSnapshot,
     last_cursor_line_col: (usize, usize),
     last_disk_state: Option<ObservedDiskState>,
     dismissed_disk_state: Option<ObservedDiskState>,
@@ -193,6 +211,7 @@ impl Document {
             cached_tooltip: String::new(),
             first_line_version,
             last_modified: false,
+            last_edit_state: EditStateSnapshot::default(),
             last_cursor_line_col,
             last_disk_state: None,
             dismissed_disk_state: None,
@@ -236,6 +255,7 @@ impl Document {
             cached_tooltip: String::new(),
             first_line_version,
             last_modified: false,
+            last_edit_state: EditStateSnapshot::default(),
             last_cursor_line_col,
             last_disk_state: None,
             dismissed_disk_state: None,
@@ -262,8 +282,7 @@ impl Document {
         self.notice = notice;
         self.last_disk_state = None;
         self.dismissed_disk_state = None;
-        self.last_modified = self.handle.is_modified();
-        self.last_cursor_line_col = self.handle.cursor_line_col();
+        self.sync_tracking();
         self.first_line_version = self
             .handle
             .with_buffer(|buffer| buffer.line_version(0).unwrap_or(0));
@@ -451,6 +470,29 @@ impl Document {
         changed
     }
 
+    pub fn take_edit_state_changed(&mut self) -> bool {
+        let next = EditStateSnapshot::from_handle(&self.handle);
+        let changed = next != self.last_edit_state;
+        self.last_edit_state = next;
+        changed
+    }
+
+    pub fn take_selection_changed(&mut self) -> bool {
+        let has_selection = self.handle.selection().is_some();
+        let changed = has_selection != self.last_edit_state.has_selection;
+        self.last_edit_state.has_selection = has_selection;
+        changed
+    }
+
+    pub fn finish_programmatic_edit(&mut self) {
+        self.sync_tracking();
+        let _ = self.refresh_highlighter_if_first_line_changed();
+        if self.search.open && !self.search.params.query.is_empty() {
+            self.search_debounce_timer = None;
+            self.refresh_search();
+        }
+    }
+
     pub fn take_cursor_changed(&mut self) -> bool {
         let pos = self.handle.cursor_line_col();
         let changed = pos != self.last_cursor_line_col;
@@ -512,6 +554,7 @@ impl Document {
 
     fn sync_tracking(&mut self) {
         self.last_modified = self.handle.is_modified();
+        self.last_edit_state = EditStateSnapshot::from_handle(&self.handle);
         self.last_cursor_line_col = self.handle.cursor_line_col();
     }
 }
