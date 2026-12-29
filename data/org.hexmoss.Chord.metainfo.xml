@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.4" date="2026-12-29">
+      <description>
+        <p>Invalid Go to Line input shows an error border and hint, and Shift+Enter steps backward through Find results. Stale disk checks after saving or reloading no longer raise false external-change banners, document opens check regular files without blocking, editing and searching large files stay responsive with debounced queries and bounded regex and match limits, and Text Editor builds against meridian-toolkit 0.10.0.</p>
+        <p xml:lang="uk">Неправильний ввід у вікні переходу до рядка показує рамку помилки й підказку, а Shift+Enter переходить до попереднього збігу в пошуку. Застарілі перевірки диска після збереження або перезавантаження більше не викликають хибних попереджень про зовнішні зміни, відкриття документів перевіряє звичайні файли без блокування, редагування й пошук у великих файлах залишаються швидкими завдяки відкладеним запитам і обмеженням регулярних виразів та збігів, а Текстовий редактор збирається з meridian-toolkit 0.10.0.</p>
+        <p xml:lang="ru">Неверный ввод в окне перехода к строке показывает рамку ошибки и подсказку, а Shift+Enter переходит к предыдущему совпадению в поиске. Устаревшие проверки диска после сохранения или перезагрузки больше не вызывают ложных предупреждений о внешних изменениях, открытие документов проверяет обычные файлы без блокировки, редактирование и поиск в больших файлах остаются отзывчивыми благодаря отложенным запросам и ограничениям регулярных выражений и совпадений, а Текстовый редактор собирается с meridian-toolkit 0.10.0.</p>
+      </description>
+    </release>
     <release version="0.4.3" date="2026-12-26">
       <description>
         <p>Suspended windows pause disk change polling until resumed, document opens reject non-regular files and cap reads at 32 MiB, file and configuration saves write atomically off the UI thread while preserving permissions and symlinks, and Text Editor builds against meridian-toolkit 0.9.0.</p>
