@@ -4,7 +4,7 @@
 
 Name:           chord
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.4.3
+Version:        0.4.4
 Release:        1%{?dist}
 Summary:        Edit text files
 
@@ -99,6 +99,12 @@ test -x %{buildroot}%{_bindir}/chord
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.4.4-1
+- Show an error border and hint on invalid Go to Line input and step backward on Shift+Enter in Find
+- Ignore stale disk polls after save or reload and open documents without blocking on non-regular files
+- Debounce large-file Find queries, bound regex size and match counts, and avoid highlight clones on edit
+- Build against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.10.0
+
 * Sat Dec 26 2026 sachesi <xsachesi@pm.me> - 0.4.3-1
 - Pause disk change polling while windows are suspended, bound document and config reads, and save files atomically
 - Build against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.9.0
