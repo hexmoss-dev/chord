@@ -72,7 +72,7 @@ fn build_tab_bar(window: &EditorWindow, dragged_tab: Option<usize>) -> View<Mess
     let win_id = window.id;
     let tab_count = window.tabs.len();
     let active = window.active_tab;
-    let mut bar = tab_bar_items(
+    let bar = tab_bar_items(
         build_tab_items(window),
         active,
         move |idx| Message::SelectTab(win_id, idx),
@@ -86,19 +86,6 @@ fn build_tab_bar(window: &EditorWindow, dragged_tab: Option<usize>) -> View<Mess
     .dragged(dragged_tab)
     .on_detach(|_| Message::DetachTab)
     .tab_menu(move |idx| tab_context_menu(win_id, tab_count, idx));
-    if tab_count > 1 {
-        bar = bar.on_wheel(move |dx, dy| {
-            let step = if dy == 0.0 { dx } else { dy };
-            let next = if step > 0.0 {
-                (active + 1) % tab_count
-            } else if step < 0.0 {
-                (active + tab_count - 1) % tab_count
-            } else {
-                active
-            };
-            Message::SelectTab(win_id, next)
-        });
-    }
     // TabBar already reserves 8 px on the left for tab shadow room.
     bar.margin(Insets {
         top: 0.0,
