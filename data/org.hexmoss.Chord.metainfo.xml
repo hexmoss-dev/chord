@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.1" date="2026-12-30">
+      <description>
+        <p>Text Editor builds against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.11.2, removing the accent underline from active tabs, centering tab close buttons inside trailing pill caps, pinning inline submenus in place, and fading scrolled toolbar header bands smoothly.</p>
+        <p xml:lang="uk">Текстовий редактор збирається з meridian-toolkit, meridian-loop, meridian-dirs та meridian-i18n 0.11.2: прибрано акцентне підкреслення активних вкладок, відцентровано кнопки закриття вкладок, закріплено розташування вбудованих підменю та додано плавний перехід прокручуваної панелі інструментів.</p>
+        <p xml:lang="ru">Текстовый редактор собирается с meridian-toolkit, meridian-loop, meridian-dirs и meridian-i18n 0.11.2: убрано акцентное подчёркивание активных вкладок, отцентрированы кнопки закрытия вкладок, закреплено положение встроенных подменю и добавлен плавный переход прокручиваемой панели инструментов.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-30">
       <description>
         <p>Text Editor publishes File, Edit, View, and Window menus to the global menu bar with Preferences in the application menu, tracking live undo, redo, and selection states while folding into the window menu when no global menu host is active. Scrolling with a mouse wheel over the tab bar scrolls overflowing tab strips instead of switching tabs, and Text Editor builds against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.11.0.</p>
