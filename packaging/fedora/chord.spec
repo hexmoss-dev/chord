@@ -4,7 +4,7 @@
 
 Name:           chord
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.4.4
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Edit text files
 
@@ -99,6 +99,11 @@ test -x %{buildroot}%{_bindir}/chord
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.5.0-1
+- Publish File, Edit, View, and Window menus to the global menu bar with Preferences in the application menu
+- Scroll overflowing tab strips with the mouse wheel instead of switching tabs
+- Build against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.11.0
+
 * Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.4.4-1
 - Show an error border and hint on invalid Go to Line input and step backward on Shift+Enter in Find
 - Ignore stale disk polls after save or reload and open documents without blocking on non-regular files

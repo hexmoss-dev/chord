@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.0" date="2026-12-30">
+      <description>
+        <p>Text Editor publishes File, Edit, View, and Window menus to the global menu bar with Preferences in the application menu, tracking live undo, redo, and selection states while folding into the window menu when no global menu host is active. Scrolling with a mouse wheel over the tab bar scrolls overflowing tab strips instead of switching tabs, and Text Editor builds against meridian-toolkit, meridian-loop, meridian-dirs, and meridian-i18n 0.11.0.</p>
+        <p xml:lang="uk">Текстовий редактор публікує меню «Файл», «Змінити», «Вигляд» і «Вікно» у глобальній панелі меню разом із «Параметрами» в меню програми, відстежуючи поточні стани скасування, повтору й виділення та згортаючи меню у вікно за відсутності хоста глобального меню. Прокручування коліщатком миші над панеллю вкладок прокручує переповнений рядок вкладок замість перемикання вкладок, а Текстовий редактор збирається з meridian-toolkit, meridian-loop, meridian-dirs та meridian-i18n 0.11.0.</p>
+        <p xml:lang="ru">Текстовый редактор публикует меню «Файл», «Правка», «Вид» и «Окно» в глобальной панели меню с пунктом «Параметры» в меню приложения, отслеживая текущие состояния отмены, повтора и выделения и сворачивая их в меню окна при отсутствии хоста глобального меню. Прокрутка колёсиком мыши над панелью вкладок прокручивает переполненную полосу вкладок вместо переключения вкладок, а Текстовый редактор собирается с meridian-toolkit, meridian-loop, meridian-dirs и meridian-i18n 0.11.0.</p>
+      </description>
+    </release>
     <release version="0.4.4" date="2026-12-29">
       <description>
         <p>Invalid Go to Line input shows an error border and hint, and Shift+Enter steps backward through Find results. Stale disk checks after saving or reloading no longer raise false external-change banners, document opens check regular files without blocking, editing and searching large files stay responsive with debounced queries and bounded regex and match limits, and Text Editor builds against meridian-toolkit 0.10.0.</p>
