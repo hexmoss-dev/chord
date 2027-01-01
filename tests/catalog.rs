@@ -1,5 +1,5 @@
-//! Verifies catalog integrity across English, Russian, and Ukrainian Fluent files,
-//! source `tr!` call parity, and live plural resolution via `meridian-i18n`.
+//! Verifies catalog integrity across all shipped Fluent files, source `tr!`
+//! call parity, and live plural resolution via `meridian-i18n`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -71,14 +71,14 @@ fn translations_have_exact_key_and_variable_parity() {
         checked.insert(lang.to_string_lossy().into_owned());
     }
 
-    assert!(
-        checked.contains("ru"),
-        "expected Russian catalog in locale/ru/"
-    );
-    assert!(
-        checked.contains("uk"),
-        "expected Ukrainian catalog in locale/uk/"
-    );
+    for expected in [
+        "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "uk", "zh-CN",
+    ] {
+        assert!(
+            checked.contains(expected),
+            "expected {expected} catalog in locale/{expected}/"
+        );
+    }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -90,7 +90,20 @@ fn plural_resolution_via_meridian_i18n() {
     }
 
     let exe = env::current_exe().expect("test executable path");
-    for (lang, posix) in [("en-US", "C"), ("ru", "ru_RU.UTF-8"), ("uk", "uk_UA.UTF-8")] {
+    for (lang, posix) in [
+        ("en-US", "C"),
+        ("de", "de_DE.UTF-8"),
+        ("es", "es_ES.UTF-8"),
+        ("fr", "fr_FR.UTF-8"),
+        ("it", "it_IT.UTF-8"),
+        ("ja", "ja_JP.UTF-8"),
+        ("ko", "ko_KR.UTF-8"),
+        ("pl", "pl_PL.UTF-8"),
+        ("pt-BR", "pt_BR.UTF-8"),
+        ("ru", "ru_RU.UTF-8"),
+        ("uk", "uk_UA.UTF-8"),
+        ("zh-CN", "zh_CN.UTF-8"),
+    ] {
         let output = Command::new(&exe)
             .args([
                 "--exact",
@@ -139,80 +152,131 @@ fn check_parity(
     }
 }
 
+type PluralCase = (&'static str, usize, &'static str);
+
+const PLURAL_CASES: &[(&str, &[PluralCase])] = &[
+    (
+        "en-US",
+        &[
+            ("search-results-count", 1, "1 result"),
+            ("search-results-count", 3, "3 results"),
+            (
+                "alert-save-changes-many",
+                2,
+                "2 documents have changes that are not saved. Closing without saving loses them.",
+            ),
+        ],
+    ),
+    (
+        "de",
+        &[
+            ("search-results-count", 1, "1 Ergebnis"),
+            ("search-results-count", 3, "3 Ergebnisse"),
+        ],
+    ),
+    (
+        "es",
+        &[
+            ("search-results-count", 1, "1 resultado"),
+            ("search-results-count", 3, "3 resultados"),
+        ],
+    ),
+    (
+        "fr",
+        &[
+            ("search-results-count", 0, "0 résultat"),
+            ("search-results-count", 1, "1 résultat"),
+            ("search-results-count", 3, "3 résultats"),
+        ],
+    ),
+    (
+        "it",
+        &[
+            ("search-results-count", 1, "1 risultato"),
+            ("search-results-count", 3, "3 risultati"),
+        ],
+    ),
+    ("ja", &[("search-results-count", 3, "3件")]),
+    ("ko", &[("search-results-count", 3, "결과 3개")]),
+    (
+        "pl",
+        &[
+            ("search-results-count", 1, "1 wynik"),
+            ("search-results-count", 2, "2 wyniki"),
+            ("search-results-count", 5, "5 wyników"),
+        ],
+    ),
+    (
+        "pt-BR",
+        &[
+            ("search-results-count", 0, "0 resultado"),
+            ("search-results-count", 1, "1 resultado"),
+            ("search-results-count", 3, "3 resultados"),
+        ],
+    ),
+    (
+        "ru",
+        &[
+            ("search-results-count", 1, "1 результат"),
+            ("search-results-count", 2, "2 результата"),
+            ("search-results-count", 5, "5 результатов"),
+            (
+                "alert-save-changes-many",
+                2,
+                "2 документа содержат несохранённые изменения. Закрытие без сохранения приведёт к их потере.",
+            ),
+            (
+                "alert-save-changes-many",
+                5,
+                "5 документов содержат несохранённые изменения. Закрытие без сохранения приведёт к их потере.",
+            ),
+        ],
+    ),
+    (
+        "uk",
+        &[
+            ("search-results-count", 1, "1 результат"),
+            ("search-results-count", 2, "2 результати"),
+            ("search-results-count", 5, "5 результатів"),
+            (
+                "alert-save-changes-many",
+                2,
+                "2 документи мають незбережені зміни. Якщо закрити без збереження, їх буде втрачено.",
+            ),
+            (
+                "alert-save-changes-many",
+                5,
+                "5 документів мають незбережені зміни. Якщо закрити без збереження, їх буде втрачено.",
+            ),
+        ],
+    ),
+    ("zh-CN", &[("search-results-count", 3, "3 个结果")]),
+];
+
 fn assert_plurals_for(lang: &str) {
     let catalog = Catalog::new("chord", ENGLISH_FTL);
-    match lang {
-        "en-US" => {
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 1_usize),
-                "1 result"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 3_usize),
-                "3 results"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-match-of", current = 2_usize, total = 5_usize),
-                "2 of 5"
-            );
-            assert_eq!(
-                tr!(@ catalog, "alert-save-changes-many", count = 2_usize),
-                "2 documents have changes that are not saved. Closing without saving loses them."
-            );
-        }
-        "ru" => {
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 1_usize),
-                "1 результат"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 2_usize),
-                "2 результата"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 5_usize),
-                "5 результатов"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-match-of", current = 2_usize, total = 5_usize),
-                "2 из 5"
-            );
-            assert_eq!(
-                tr!(@ catalog, "alert-save-changes-many", count = 2_usize),
-                "2 документа содержат несохранённые изменения. Закрытие без сохранения приведёт к их потере."
-            );
-            assert_eq!(
-                tr!(@ catalog, "alert-save-changes-many", count = 5_usize),
-                "5 документов содержат несохранённые изменения. Закрытие без сохранения приведёт к их потере."
-            );
-        }
-        "uk" => {
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 1_usize),
-                "1 результат"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 2_usize),
-                "2 результати"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-results-count", count = 5_usize),
-                "5 результатів"
-            );
-            assert_eq!(
-                tr!(@ catalog, "search-match-of", current = 2_usize, total = 5_usize),
-                "2 з 5"
-            );
-            assert_eq!(
-                tr!(@ catalog, "alert-save-changes-many", count = 2_usize),
-                "2 документи мають незбережені зміни. Якщо закрити без збереження, їх буде втрачено."
-            );
-            assert_eq!(
-                tr!(@ catalog, "alert-save-changes-many", count = 5_usize),
-                "5 документів мають незбережені зміни. Якщо закрити без збереження, їх буде втрачено."
-            );
-        }
-        other => panic!("unexpected locale {other}"),
+    let (_, cases) = PLURAL_CASES
+        .iter()
+        .find(|(code, _)| *code == lang)
+        .unwrap_or_else(|| panic!("unexpected locale {lang}"));
+    for &(id, count, expected) in *cases {
+        assert_eq!(tr!(@ catalog, id, count = count), expected);
+    }
+    if lang == "en-US" {
+        assert_eq!(
+            tr!(@ catalog, "search-match-of", current = 2_usize, total = 5_usize),
+            "2 of 5"
+        );
+    } else if lang == "ru" {
+        assert_eq!(
+            tr!(@ catalog, "search-match-of", current = 2_usize, total = 5_usize),
+            "2 из 5"
+        );
+    } else if lang == "uk" {
+        assert_eq!(
+            tr!(@ catalog, "search-match-of", current = 2_usize, total = 5_usize),
+            "2 з 5"
+        );
     }
 }
 
