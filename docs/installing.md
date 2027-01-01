@@ -10,6 +10,26 @@ sudo dnf copr enable sachesi/meridian
 sudo dnf install chord
 ```
 
+openSUSE Tumbleweed and Slowroll, from the OBS project
+[home:sachesi:meridian](https://build.opensuse.org/project/show/home:sachesi:meridian)
+(replace `openSUSE_Tumbleweed` with `openSUSE_Slowroll` for Slowroll, or
+`openSUSE_Factory_ARM` on aarch64):
+
+```bash
+sudo zypper addrepo https://download.opensuse.org/repositories/home:/sachesi:/meridian/openSUSE_Tumbleweed/home:sachesi:meridian.repo
+sudo zypper refresh
+sudo zypper install chord
+```
+
+Arch Linux, from the AUR package
+[meridian-chord](https://aur.archlinux.org/packages/meridian-chord):
+
+```bash
+git clone https://aur.archlinux.org/meridian-chord.git
+cd meridian-chord
+makepkg -si
+```
+
 Vendored source archives and checksums are attached to each
 [release](https://github.com/hexmoss-dev/chord/releases).
 
