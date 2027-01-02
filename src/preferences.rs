@@ -13,18 +13,15 @@ pub fn preferences_dialog(
     config: &Config,
     font_search: &str,
     families: Option<&[FontFamilyInfo]>,
-) -> View<Message> {
+) -> SettingsDialog<Message> {
     let font_section = build_font_section(config, font_search, families);
     let display_section = build_display_section(config);
     let indent_section = build_indentation_section(config);
 
-    settings_dialog(tr!("prefs-title"), Message::ClosePreferences)
-        .page(
-            tr!("prefs-page-editor"),
-            [font_section, display_section, indent_section],
-        )
-        .key("preferences-dialog")
-        .into()
+    settings_dialog(tr!("prefs-title"), Message::ClosePreferences).page(
+        tr!("prefs-page-editor"),
+        [font_section, display_section, indent_section],
+    )
 }
 
 fn build_font_section(

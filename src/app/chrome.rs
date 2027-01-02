@@ -5,7 +5,7 @@ use super::{
     message::Message,
     window::{EditorWindow, WindowId},
 };
-use crate::{preferences::preferences_dialog, tr, views};
+use crate::{tr, views};
 
 impl ChordApp {
     pub(super) fn prepare_window(&self, window: &EditorWindow) -> WindowChrome {
@@ -35,8 +35,8 @@ impl ChordApp {
             window_title: window_title_for(window),
             menu: self.build_window_menu(win_id, doc_toolbar.is_some()),
             menu_bar: menu_bar::build(window, &self.config, self.zoom),
-            app_menu_preferences: menu_bar::app_menu_preferences(win_id),
-            overlays: self.build_window_overlays(window),
+            app_menu_preferences: menu_bar::app_menu_preferences(),
+            overlays: Self::build_window_overlays(window),
             drop_hover: window.drop_hover,
             pinned: views::build_pinned_header(window, taking_tab, dragged_tab),
             doc_toolbar,
@@ -61,15 +61,8 @@ impl ChordApp {
         sections
     }
 
-    fn build_window_overlays(&self, window: &EditorWindow) -> Vec<View<Message>> {
+    fn build_window_overlays(window: &EditorWindow) -> Vec<View<Message>> {
         let mut overlays = Vec::new();
-        if self.preferences_window == Some(window.id) {
-            overlays.push(preferences_dialog(
-                &self.config,
-                &self.font_search,
-                self.font_catalog_override.as_deref(),
-            ));
-        }
         if let Some(goto) = &window.go_to_line
             && let Some(doc) = window.active_document()
         {
@@ -344,7 +337,7 @@ fn attach_view_and_window_shortcuts(body: Body<Message>, win_id: WindowId) -> Bo
         &general,
         tr!("action-preferences"),
         "<Control>comma",
-        Message::OpenPreferences(win_id),
+        Message::OpenPreferences,
     )
     .shortcut_in(
         &general,

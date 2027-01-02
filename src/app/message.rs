@@ -72,7 +72,7 @@ pub enum Message {
     ZoomIn,
     ZoomOut,
     ZoomReset,
-    OpenPreferences(WindowId),
+    OpenPreferences,
     ClosePreferences,
     FontSearchChanged(String),
     SetFontFamily(Option<String>),
@@ -132,7 +132,7 @@ impl Message {
     pub(super) fn is_preference(&self) -> bool {
         matches!(
             self,
-            Self::OpenPreferences(_)
+            Self::OpenPreferences
                 | Self::ClosePreferences
                 | Self::FontSearchChanged(_)
                 | Self::SetFontFamily(_)

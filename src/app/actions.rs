@@ -194,10 +194,6 @@ impl ChordApp {
 
     fn remove_window_entry(&mut self, win_id: WindowId, clear_drag: bool) {
         self.windows.retain(|win| win.id != win_id);
-        if self.preferences_window == Some(win_id) {
-            self.preferences_window = None;
-            self.font_search.clear();
-        }
         if clear_drag
             && self.tab_drag.is_some_and(|d| {
                 d.from.0 == win_id || d.at.0 == win_id || d.detached == Some(win_id)
@@ -209,6 +205,8 @@ impl ChordApp {
             self.active_window = self.windows.last().map(|win| win.id);
         }
         if self.windows.is_empty() {
+            self.preferences_open = false;
+            self.font_search.clear();
             self.sender.close();
         }
     }
@@ -454,16 +452,16 @@ impl ChordApp {
 
     pub(super) fn update_preferences(&mut self, message: Message) {
         match message {
-            Message::OpenPreferences(win_id) => {
-                if self.preferences_window != Some(win_id) {
+            Message::OpenPreferences => {
+                if !self.preferences_open {
                     self.font_search.clear();
                 }
-                self.preferences_window = Some(win_id);
+                self.preferences_open = true;
             }
             Message::ClosePreferences => {
-                let target = self.preferences_window.take();
+                self.preferences_open = false;
                 self.font_search.clear();
-                if let Some(win_id) = target {
+                if let Some(win_id) = self.preferred_window() {
                     self.focus_active_editor(win_id);
                 }
             }
