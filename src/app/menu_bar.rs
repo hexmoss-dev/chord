@@ -62,9 +62,8 @@ impl<'a> MenuContext<'a> {
     }
 }
 
-pub(super) fn app_menu_preferences(win_id: WindowId) -> MenuItem<Message> {
-    MenuItem::new(tr!("action-preferences"), Message::OpenPreferences(win_id))
-        .shortcut("<Control>comma")
+pub(super) fn app_menu_preferences() -> MenuItem<Message> {
+    MenuItem::new(tr!("action-preferences"), Message::OpenPreferences).shortcut("<Control>comma")
 }
 
 pub(super) fn build(window: &EditorWindow, config: &Config, zoom: f32) -> Vec<TopMenu<Message>> {

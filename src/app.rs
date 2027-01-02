@@ -20,6 +20,7 @@ use self::{
 use crate::{
     config::{Config, ConfigSaver, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH},
     document::{Document, DocumentId},
+    preferences::preferences_dialog,
 };
 
 const DISK_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -39,7 +40,7 @@ pub struct ChordApp {
     tab_drag: Option<TabDrag>,
     disk_poll_task: Option<Task>,
     disk_poll_interval: Duration,
-    preferences_window: Option<WindowId>,
+    preferences_open: bool,
     font_search: String,
     font_catalog_override: Option<Vec<FontFamilyInfo>>,
 }
@@ -63,7 +64,7 @@ impl ChordApp {
             tab_drag: None,
             disk_poll_task: None,
             disk_poll_interval: DISK_POLL_INTERVAL,
-            preferences_window: None,
+            preferences_open: false,
             font_search: String::new(),
             font_catalog_override: None,
         }
@@ -295,7 +296,8 @@ impl App for ChordApp {
     }
 
     fn windows(&self) -> Vec<ExtraWindow<Message>> {
-        self.windows
+        let mut extra: Vec<ExtraWindow<Message>> = self
+            .windows
             .iter()
             .filter(|win| win.id != self.main_window_id)
             .map(|win| {
@@ -307,23 +309,39 @@ impl App for ChordApp {
                     .min_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
                     .independent()
             })
-            .collect()
+            .collect();
+        if self.preferences_open {
+            extra.push(
+                preferences_dialog(
+                    &self.config,
+                    &self.font_search,
+                    self.font_catalog_override.as_deref(),
+                )
+                .into_extra_window("preferences"),
+            );
+        }
+        extra
     }
 
     fn subscriptions(&self, cx: &Context) -> Vec<Subscription<Message>> {
-        let has_backed_file = self.windows.iter().any(|win| {
-            let suspended = if win.id == self.main_window_id {
-                cx.suspended()
-            } else {
-                win.window_state.suspended
-            };
-            !suspended
+        let main_has_backed = self
+            .window(self.main_window_id)
+            .and_then(EditorWindow::active_document)
+            .is_some_and(|doc| doc.path.is_some() && doc.disk_stamp.is_some());
+        let extra_has_visible_backed = self.windows.iter().any(|win| {
+            win.id != self.main_window_id
+                && !win.window_state.suspended
                 && win
                     .active_document()
                     .is_some_and(|doc| doc.path.is_some() && doc.disk_stamp.is_some())
         });
-        if has_backed_file {
+        if extra_has_visible_backed {
             vec![subscription::every(self.disk_poll_interval).map(|_| Message::PollDiskChanges)]
+        } else if main_has_backed {
+            vec![
+                Subscription::every_while_visible_with_catch_up(cx, self.disk_poll_interval)
+                    .map(|_| Message::PollDiskChanges),
+            ]
         } else {
             Vec::new()
         }

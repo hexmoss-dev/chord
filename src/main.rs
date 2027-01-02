@@ -22,11 +22,6 @@ use crate::{
 };
 
 fn main() -> ExitCode {
-    if std::env::args().skip(1).any(|arg| arg == "--version") {
-        println!("chord {VERSION}");
-        return ExitCode::SUCCESS;
-    }
-
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::builder()

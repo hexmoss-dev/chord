@@ -179,7 +179,9 @@ fn zoom_and_preferences_font_picker() {
     app.shortcut("<Control>0");
     assert!((app.with(ChordApp::zoom) - 1.0).abs() < 0.001);
 
+    assert_eq!(app.window_count(), 1);
     app.shortcut("<Control>comma");
+    assert_eq!(app.window_count(), 2);
     assert!(app.shows("Preferences"));
     assert_eq!(
         app.value_of("Editor Font").as_deref(),
@@ -200,6 +202,9 @@ fn zoom_and_preferences_font_picker() {
         app.value_of("Editor Font").as_deref(),
         Some("JetBrains Mono")
     );
+
+    app.send(Message::ClosePreferences);
+    assert_eq!(app.window_count(), 1);
 }
 
 #[test]
